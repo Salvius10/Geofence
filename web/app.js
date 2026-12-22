@@ -17,8 +17,9 @@
     { kind: 'client_sites', title: 'Client offices', add: 'Add a client office', hasClient: true },
     { kind: 'ganit_sites', title: 'Ganit offices', add: 'Add a Ganit office', hasClient: false },
   ];
-  const EDITED = ['client', 'name', 'position', 'radius', 'status'];
-  const STATE_WORDS = { in: 'At the client office', out: 'Outside the client office', unchecked: 'Not checked', none: 'No clock-in' };
+  const EDITED = ['client', 'name', 'address', 'position', 'radius', 'status'];
+  // Where people work: client office staff are in Details; everyone else in the export works from a Ganit office.
+  const GROUPS = { client: 'Client office', ganit: 'Ganit office' };
 
   const state = {
     status: null,       // the rules in force and how many offices are confirmed
@@ -30,7 +31,9 @@
     busy: false,
     showForm: true,     // the file fields; folded into one line while a dashboard is showing
     open: new Set(),    // employee numbers whose days are showing
-    view: { client: '', find: '', menu: false, sort: 'rate', dir: 1 },   // what the dashboard shows
+    // what the dashboard shows: group '' | 'client' | 'ganit'; place 'client:<client>' or 'ganit:<office>';
+    // menu: the tile whose list is open
+    view: { group: '', find: '', menu: '', sort: 'rate', dir: 1 },
     recheck: false,     // offices were saved since the last check
     offices: null,      // the office tables being edited
   };
@@ -178,9 +181,8 @@
       state.result = answer;
       state.drawn = null;
       state.showForm = false;
-      state.view.menu = false;
+      state.view.menu = '';
       state.flash = note;
-      if (!answer.people.some((person) => person.client === state.view.client)) state.view.client = '';
     } catch (error) {
       state.result = null;
       state.error = error.message;
@@ -191,13 +193,35 @@
 
   // ------------------------------------------------------------- the numbers
 
-  /* Share of the days a person clocked in that were at the client office; null when it cannot be told. */
+  /* Share of the days a person clocked in that were at their office (the client office, or any Ganit office);
+     null when it cannot be told. */
   const rate = (person) => (person.checked && person.days ? person.inside / person.days : null);
 
-  /* Everyone the client filter leaves. The employee figure, the list and its count all start from this. */
+  const groupOf = (person) => (person.group === 'ganit' ? 'ganit' : 'client');
+  const isGanit = (person) => groupOf(person) === 'ganit';
+  /* Where a person works: their client, or for Ganit office staff their office as the export's Location names it. */
+  const placeOf = (person) => (isGanit(person) ? person.base || 'Ganit office' : person.client || 'No client');
+  const placeKey = (person) => `${groupOf(person)}:${placeOf(person)}`;
+
+  /* What a day's colour means for this person. */
+  function stateWord(dayState, person) {
+    const ganit = Boolean(person) && isGanit(person);
+    return {
+      in: ganit ? 'At a Ganit office' : 'At the client office',
+      out: ganit ? 'Outside the Ganit offices' : 'Outside the client office',
+      unchecked: 'Not checked',
+      none: 'No clock-in',
+    }[dayState];
+  }
+
+  /* "At ..." for the people the Show list leaves: their office is the client office, a Ganit office, or either. */
+  const shownGroup = () => state.view.group;
+  const atWord = () => ({ client: 'At the client office', ganit: 'At a Ganit office' }[shownGroup()] || 'At their office');
+
+  /* Everyone the Employees section's Show list leaves: all, the client office staff or the Ganit office staff. */
   function scoped() {
-    const people = state.result.people;
-    return state.view.client ? people.filter((person) => person.client === state.view.client) : people;
+    const { group } = state.view;
+    return state.result.people.filter((person) => !group || groupOf(person) === group);
   }
 
   /* Every day of the period the export covers: a week, a few weeks or a month, across a month's end too.
@@ -240,13 +264,26 @@
       if (result.preview) {
         nodes.push(notice('caution', 'Unconfirmed offices are included.', 'Do not share this as attendance.', confirm()));
       } else if (unchecked.length) {
-        const clients = [...new Set(unchecked.map((person) => person.client))];
-        const offices = (state.status && state.status.offices.client_sites) || {};
-        nodes.push(notice('caution', `${plural(unchecked.length, 'employee', 'employees')} not checked:`,
-          `${listed(clients)} ${clients.length === 1 ? 'has' : 'have'} no confirmed office.`,
+        // client staff whose client has no confirmed office, and Ganit office staff while no Ganit office is confirmed
+        const clients = [...new Set(unchecked.filter((person) => !isGanit(person)).map((person) => person.client))];
+        const ganit = unchecked.some(isGanit);
+        const offices = (state.status && state.status.offices) || {};
+        const candidates = ['client_sites', 'ganit_sites'].some((kind) => offices[kind] && offices[kind].candidate > 0);
+        const why = [
+          clients.length && `${listed(clients)} ${clients.length === 1 ? 'has' : 'have'} no confirmed office.`,
+          ganit && 'No Ganit office is confirmed yet.',
+        ].filter(Boolean).join(' ');
+        nodes.push(notice('caution', `${plural(unchecked.length, 'employee', 'employees')} not checked:`, why,
           confirm(),
-          offices.candidate > 0 && h('button', { class: 'btn btn--secondary', type: 'button',
+          candidates && h('button', { class: 'btn btn--secondary', type: 'button',
             onclick: () => check({ preview: true, month: result.month }) }, 'Use unconfirmed offices', arrow())));
+      }
+      // Any confirmed Ganit office counts, so staff whose own office is not confirmed yet look outside every day.
+      const ganitSites = ((state.status && state.status.offices) || {}).ganit_sites;
+      const waiting = ganitSites ? ganitSites.candidate : 0;
+      if (!result.preview && waiting > 0 && (result.ganit_offices || []).length && result.people.some(isGanit)) {
+        nodes.push(notice('caution', `${plural(waiting, 'Ganit office isn’t', 'Ganit offices aren’t')} confirmed.`,
+          'Ganit office staff who work there are counted as outside.', confirm()));
       }
     }
     $('#notices').replaceChildren(...nodes);
@@ -269,7 +306,7 @@
     }
     drawNotices();
     const box = $('#dashboard');
-    const kpis = $('#kpis');           // the two figures sit beside the title, once there is a result
+    const kpis = $('#kpis');           // the three figures sit beside the title, once there is a result
     box.setAttribute('aria-busy', String(state.busy));
     kpis.setAttribute('aria-busy', String(state.busy));
     kpis.hidden = !state.result;
@@ -283,110 +320,138 @@
       state.drawn = state.result;
       box.replaceChildren(filtersView(state.result),
         h('section', { id: 'by-client', class: 'block', 'aria-labelledby': 'by-client-title' }),
-        h('section', { id: 'people', class: 'block', 'aria-labelledby': 'people-title' }));
+        h('section', { id: 'by-ganit', class: 'block', 'aria-labelledby': 'by-ganit-title' }),
+        h('section', { id: 'people', class: 'block', 'aria-labelledby': 'people-title' },
+          h('div', { class: 'block__head', id: 'people-head' }), peopleTools(state.result), h('div', { id: 'people-list' })));
     }
     drawBody();
   }
 
   function filtersView(result) {
-    const clients = [...new Set(result.people.map((person) => person.client))].sort((a, b) => a.localeCompare(b));
     const row = h('div', { class: 'filters' });
     if (result.months.length > 1) {
       row.append(h('label', { class: 'field' }, 'Month',
         h('select', { onchange: (event) => check({ preview: result.preview, month: event.target.value }) },
           result.months.map((month) => h('option', { value: month, selected: month === result.month, text: monthTitle(month) })))));
     }
-    row.append(
-      h('label', { class: 'field' }, 'Client',
-        h('select', { id: 'client-filter', onchange: (event) => { state.view.client = event.target.value; keepFocus(drawBody); } },
-          h('option', { value: '', text: 'All clients' }),
-          clients.map((client) => h('option', { value: client, selected: client === state.view.client, text: client })))),
-      h('label', { class: 'field field--find' }, 'Find an employee',
-        h('input', { type: 'search', value: state.view.find, autocomplete: 'off', spellcheck: 'false',
-          oninput: (event) => { state.view.find = event.target.value; drawPeople(); } })),
-      h('button', { class: 'btn btn--secondary filters__end', type: 'button', onclick: downloadReport }, 'Download Excel report'));
+    row.append(h('button', { class: 'btn btn--secondary filters__end', type: 'button', onclick: downloadReport },
+      'Download Excel report'));
     return row;
   }
 
+  /* The Employees section's own controls, drawn once per check so typing keeps its place: who to show (everyone,
+     the client office staff or the Ganit office staff) and a search. */
+  function peopleTools(result) {
+    const count = (group) => result.people.filter((person) => !group || groupOf(person) === group).length;
+    return h('div', { class: 'people-tools' },
+      h('label', { class: 'field field--show' }, 'Show',
+        h('select', { id: 'group-filter', onchange: (event) => { state.view.group = event.target.value; drawPeople(); } },
+          [['', 'All employees'], ['client', 'Client office employees'], ['ganit', 'Ganit office employees']]
+            .map(([value, text]) => h('option', { value, text: `${text} (${count(value)})`, selected: value === state.view.group })))),
+      h('label', { class: 'field field--find' }, 'Find an employee',
+        h('input', { type: 'search', value: state.view.find, autocomplete: 'off', spellcheck: 'false',
+          oninput: (event) => { state.view.find = event.target.value; drawPeople(); } })));
+  }
+
   function drawBody() {
-    $('#client-filter').value = state.view.client;
     drawKpis();
-    drawClients();
+    drawPlaces('client');
+    drawPlaces('ganit');
     drawPeople();
   }
 
-  /* Two figures: the employees, and the client offices with a list of them that also picks one. */
+  /* Three figures: everyone, the client office staff and the Ganit office staff. The last two each open a list of
+     their places (clients with their offices; the Ganit offices people belong to). */
   function drawKpis() {
     const result = state.result;
-    const clients = new Map();
-    for (const person of result.people) {
-      const entry = clients.get(person.client) || { client: person.client, people: 0, offices: [] };
-      entry.people += 1;
-      clients.set(person.client, entry);
-    }
+    const members = (group) => result.people.filter((person) => groupOf(person) === group);
+    const places = (group) => {
+      const found = new Map();
+      for (const person of members(group)) {
+        const key = placeKey(person);
+        const entry = found.get(key) || { key, name: placeOf(person), people: 0, offices: [] };
+        entry.people += 1;
+        found.set(key, entry);
+      }
+      return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
+    };
+    const clients = places('client');
     for (const office of result.offices) {
-      const entry = clients.get(office.client)
-        || [...clients.values()].find((found) => norm(found.client) === norm(office.client));
+      const entry = clients.find((found) => found.name === office.client)
+        || clients.find((found) => norm(found.name) === norm(office.client));
       if (entry) entry.offices.push(office.name);
     }
-    const rows = [...clients.values()].sort((a, b) => a.client.localeCompare(b.client));
-    const open = state.view.menu;
-    const choose = (client) => {
-      state.view.client = client;
-      state.view.menu = false;
-      keepFocus(drawBody);
-    };
-
-    const menu = open && h('ul', { class: 'menu', id: 'client-menu' },
-      state.view.client && h('li', {}, h('button', { class: 'menu__item', type: 'button', 'data-focus': 'menu-all',
-        onclick: () => choose('') }, h('strong', { text: 'All client offices' }))),
-      rows.map((entry) => h('li', {}, h('button', { class: 'menu__item', type: 'button',
-        'aria-current': entry.client === state.view.client ? 'true' : null, onclick: () => choose(entry.client) },
-      h('strong', { text: entry.client }),
-      h('span', { class: 'sub', text: entry.offices.length ? entry.offices.join(' · ') : 'No confirmed office' }),
-      h('span', { class: 'sub menu__count', text: plural(entry.people, 'employee', 'employees') })))));
+    for (const entry of clients) entry.sub = entry.offices.length ? entry.offices.join(' · ') : 'No confirmed office';
+    const measured = (result.ganit_offices || []).map((office) => office.name).filter(Boolean);
 
     $('#kpis').replaceChildren(
       h('div', { class: 'kpi' }, h('span', { class: 'kpi__label', text: 'Employees' }),
-        h('span', { class: 'kpi__value', text: String(scoped().length) }),
-        state.view.client && h('span', { class: 'kpi__foot', text: `at ${state.view.client}` })),
-      h('div', { class: 'kpi kpi--menu' },
-        h('button', { class: 'kpi__open', type: 'button', 'aria-expanded': String(Boolean(open)), 'aria-controls': 'client-menu',
-          'data-focus': 'kpi-clients', onclick: () => { state.view.menu = !open; keepFocus(drawKpis); } },
-        h('span', { class: 'kpi__label', text: 'Client offices' }),
-        h('span', { class: 'kpi__value', text: String(rows.length) }),
-        h('span', { class: 'kpi__foot' }, state.view.client || 'Show the list', chevron())),
-        menu));
+        h('span', { class: 'kpi__value', text: String(result.people.length) })),
+      menuTile('client', members('client').length, clients, null),
+      menuTile('ganit', members('ganit').length, places('ganit'),
+        measured.length ? `Measured from ${plural(measured.length, 'Ganit office', 'Ganit offices')}: ${measured.join(' · ')}`
+          : 'No Ganit office is confirmed yet.'));
   }
 
-  function drawClients() {
-    const groups = new Map();
-    for (const person of state.result.people) {
-      const group = groups.get(person.client) || { client: person.client, people: 0, inside: 0, days: 0, checked: person.checked };
-      group.people += 1;
-      if (person.checked) {
-        group.inside += person.inside;
-        group.days += person.days;
-      }
-      groups.set(person.client, group);
-    }
-    const share = (group) => (group.checked && group.days ? group.inside / group.days : null);
-    const rows = [...groups.values()].sort((a, b) => order(share(a), share(b), 1) || a.client.localeCompare(b.client));
+  /* A tile with the people of one group, and the list of its places under it. */
+  function menuTile(group, count, entries, note) {
+    const open = state.view.menu === group;
+    const id = `${group}-menu`;
+    const menu = open && h('ul', { class: 'menu', id },
+      note && h('li', { class: 'menu__note', text: note }),
+      entries.length
+        ? entries.map((entry) => h('li', { class: 'menu__item' },
+          h('strong', { text: entry.name }),
+          entry.sub && h('span', { class: 'sub', text: entry.sub }),
+          h('span', { class: 'sub menu__count', text: plural(entry.people, 'employee', 'employees') })))
+        : h('li', { class: 'menu__note', text: 'No one in this export.' }));
+    return h('div', { class: 'kpi kpi--menu' },
+      h('button', { class: 'kpi__open', type: 'button', 'aria-expanded': String(open), 'aria-controls': id,
+        'data-focus': `kpi-${group}`, onclick: () => { state.view.menu = open ? '' : group; keepFocus(drawKpis); } },
+      h('span', { class: 'kpi__label', text: GROUPS[group] }),
+      h('span', { class: 'kpi__value', text: String(count) }),
+      h('span', { class: 'kpi__foot' }, 'Show the list', chevron())),
+      menu);
+  }
 
-    const list = h('div', { class: 'clients', 'data-chosen': state.view.client ? 'true' : null });
-    for (const group of rows) {
-      const value = share(group);
-      const chosen = state.view.client === group.client;
-      list.append(h('button', { class: 'client', type: 'button', 'aria-pressed': String(chosen), 'data-focus': `client-${group.client}`,
-        onclick: () => { state.view.client = chosen ? '' : group.client; keepFocus(drawBody); } },
-      h('span', { class: 'client__name' }, h('strong', { text: group.client }),
-        h('span', { class: 'sub', text: plural(group.people, 'employee', 'employees') })),
-      value === null ? h('span', { class: 'sub', text: group.checked ? 'No clock-ins' : 'No confirmed office' }) : meter(value),
-      h('span', { class: 'client__pct', text: value === null ? '' : percent(value) }),
-      h('span', { class: 'client__days', text: group.checked ? `${group.inside} of ${plural(group.days, 'day', 'days')}` : '' })));
+  /* One line per client, or per Ganit office as the export names it: its people's share of days at their office. */
+  function drawPlaces(group) {
+    const ganit = group === 'ganit';
+    const section = $(ganit ? '#by-ganit' : '#by-client');
+    const titleId = ganit ? 'by-ganit-title' : 'by-client-title';
+    const members = state.result.people.filter((person) => groupOf(person) === group);
+    section.hidden = !members.length;
+    if (section.hidden) {
+      section.replaceChildren();
+      return;
     }
-    $('#by-client').replaceChildren(
-      h('div', { class: 'block__head' }, h('h2', { id: 'by-client-title', text: 'By client' })), list);
+    const places = new Map();
+    for (const person of members) {
+      const key = placeKey(person);
+      const place = places.get(key) || { key, name: placeOf(person), people: 0, inside: 0, days: 0, checked: person.checked };
+      place.people += 1;
+      if (person.checked) {
+        place.inside += person.inside;
+        place.days += person.days;
+      }
+      places.set(key, place);
+    }
+    const share = (place) => (place.checked && place.days ? place.inside / place.days : null);
+    const rows = [...places.values()].sort((a, b) => order(share(a), share(b), 1) || a.name.localeCompare(b.name));
+    const noOffice = ganit ? 'No confirmed Ganit office' : 'No confirmed office';
+
+    const list = h('div', { class: 'clients' });
+    for (const place of rows) {
+      const value = share(place);
+      list.append(h('div', { class: 'client' },
+      h('span', { class: 'client__name' }, h('strong', { text: place.name }),
+        h('span', { class: 'sub', text: plural(place.people, 'employee', 'employees') })),
+      value === null ? h('span', { class: 'sub', text: place.checked ? 'No clock-ins' : noOffice }) : meter(value),
+      h('span', { class: 'client__pct', text: value === null ? '' : percent(value) }),
+      h('span', { class: 'client__days', text: place.checked ? `${place.inside} of ${plural(place.days, 'day', 'days')}` : '' })));
+    }
+    section.replaceChildren(
+      h('div', { class: 'block__head' }, h('h2', { id: titleId, text: ganit ? 'By Ganit office' : 'By client' })), list);
   }
 
   function meter(share) {
@@ -403,7 +468,7 @@
 
   const SORTS = {
     name: (person) => (person.name || '').toLowerCase(),
-    client: (person) => (person.client || '').toLowerCase(),
+    client: (person) => placeOf(person).toLowerCase(),
     rate,
   };
 
@@ -411,27 +476,26 @@
     const all = scoped();
     let list = all;
     const wanted = norm(state.view.find);
-    if (wanted) list = list.filter((person) => norm(`${person.name} ${person.number} ${person.client}`).includes(wanted));
+    if (wanted) list = list.filter((person) => norm(`${person.name} ${person.number} ${placeOf(person)}`).includes(wanted));
     const { sort, dir } = state.view;
     list = list.slice().sort((a, b) => order(SORTS[sort](a), SORTS[sort](b), dir)
       || (a.name || '').localeCompare(b.name || ''));
 
     const days = periodDays(state.result.period);
     const months = periodMonths(days);
-    const hasUnchecked = state.result.people.some((person) => person.unchecked > 0);
+    const hasUnchecked = all.some((person) => person.unchecked > 0);
     const legend = h('div', { class: 'legend', 'aria-hidden': 'true' },
-      h('span', {}, h('i', { class: 'is-in' }), `At the client office (within ${distance(state.result.radius_m)})`),
+      h('span', {}, h('i', { class: 'is-in' }), `${atWord()} (within ${distance(state.result.radius_m)})`),
       h('span', {}, h('i', { class: 'is-out' }), 'Outside'),
       hasUnchecked && h('span', {}, h('i', { class: 'is-unchecked' }), 'Not checked'),
       h('span', {}, h('i', { class: 'is-none' }), 'No clock-in'));
 
-    const heading = h('h2', { id: 'people-title' }, 'Employees',
-      list.length !== all.length ? h('span', { class: 'muted', text: `${list.length} of ${all.length}` }) : null);
-    const nodes = [h('div', { class: 'block__head' }, heading, legend)];
+    $('#people-head').replaceChildren(h('h2', { id: 'people-title' }, 'Employees',
+      h('span', { class: 'muted', text: list.length !== all.length ? `${list.length} of ${all.length}` : String(all.length) })),
+    legend);
 
     if (!list.length) {
-      nodes.push(h('p', { class: 'empty', text: 'No employee matches.' }));
-      $('#people').replaceChildren(...nodes);
+      $('#people-list').replaceChildren(h('p', { class: 'empty', text: 'No employee matches.' }));
       return;
     }
 
@@ -447,8 +511,8 @@
     const table = h('table', { class: 'people' },
       h('thead', {}, h('tr', {},
         sortHead('name', 'Employee', 'c-name'),
-        sortHead('client', 'Client', 'c-client'),
-        sortHead('rate', 'At the client office', 'c-rate'),
+        sortHead('client', { client: 'Client', ganit: 'Ganit office' }[shownGroup()] || 'Client or office', 'c-client'),
+        sortHead('rate', atWord(), 'c-rate'),
         h('th', { scope: 'col', class: 'c-days' },
           h('span', { class: 'visually-hidden', text: 'Day by day' }),
           months.length > 0 && h('div', { class: 'strip strip--months', style: `--n: ${days.length}`, 'aria-hidden': 'true' },
@@ -463,8 +527,7 @@
       else hideTip();
     });
     table.addEventListener('pointerleave', hideTip);
-    nodes.push(table);
-    $('#people').replaceChildren(...nodes);
+    $('#people-list').replaceChildren(table);
     fitDetailRows();
   }
 
@@ -490,8 +553,8 @@
     const byDate = new Map(person.day_list.map((day) => [day.date, day]));
 
     const strip = h('div', { class: 'strip', style: `--n: ${days.length}`, role: 'img',
-      'aria-label': person.days ? `${person.inside} of ${plural(person.days, 'day', 'days')} at the client office`
-        : 'No clock-ins' });
+      'aria-label': person.days ? `${person.inside} of ${plural(person.days, 'day', 'days')} `
+        + `${isGanit(person) ? 'at a Ganit office' : 'at the client office'}` : 'No clock-ins' });
     for (const day of days) {
       const found = byDate.get(day.iso);
       const key = `${person.number}|${day.iso}`;
@@ -506,8 +569,8 @@
       'aria-controls': open ? id : null, 'data-focus': `open-${person.number}`, onclick: toggle },
     chevron(),
     h('span', {}, h('strong', { text: person.name }), h('span', { class: 'sub', text: person.number }),
-      h('span', { class: 'sub sub--client', text: person.client })))),
-    h('td', { class: 'c-client', text: person.client }),
+      h('span', { class: 'sub sub--client', text: placeOf(person) })))),
+    h('td', { class: 'c-client', text: placeOf(person) }),
     h('td', { class: 'c-rate' }, rateView(person)),
     h('td', { class: 'c-days' }, strip));
     if (!open) return [row];
@@ -516,35 +579,42 @@
 
   function rateView(person) {
     if (!person.days) return h('span', { class: 'sub', text: 'No clock-ins' });
-    if (!person.checked) return h('span', { class: 'sub', text: 'Not checked: no confirmed office' });
+    if (!person.checked) {
+      return h('span', { class: 'sub', text: `Not checked: no confirmed ${isGanit(person) ? 'Ganit office' : 'office'}` });
+    }
     const share = rate(person);
     return h('div', { class: 'rate' }, meter(share), h('span', { class: 'rate__pct', text: percent(share) }),
       h('span', { class: 'sub rate__days', text: `${person.inside} of ${person.days}` }));
   }
 
-  function place(day) {
+  /* Where a day was spent. A person's office is the client office, or for Ganit office staff any Ganit office. */
+  function place(day, person) {
+    const ganit = isGanit(person);
+    const atOffice = ganit ? 'At a Ganit office' : 'At the client office';
     if (day.state === 'in') {
-      return [day.ganit_office ? 'Ganit office' : 'Client office', h('span', { class: 'aside', text: day.ganit_office || day.office || '' })];
+      return [day.ganit_office || ganit ? 'Ganit office' : 'Client office',
+        h('span', { class: 'aside', text: day.ganit_office || day.office || '' })];
     }
     if (day.state === 'unchecked') {
-      return [day.no_location ? 'No location in the export' : 'Client has no confirmed office',
+      return [day.no_location ? 'No location in the export' : ganit ? 'No confirmed Ganit office' : 'Client has no confirmed office',
         !day.no_location && day.address && h('span', { class: 'aside', text: day.address })];
     }
     return [day.ganit_office ? `Ganit office, ${day.ganit_office}` : (day.address || 'No address in the export'),
-      day.client_office_at && h('span', { class: 'aside', text: `At the client office at ${day.client_office_at}` })];
+      day.client_office_at && h('span', { class: 'aside', text: `${atOffice} at ${day.client_office_at}` })];
   }
 
   function daysTable(person) {
     if (!person.day_list.length) return h('p', { text: 'No clock-ins in this export.' });
+    const from = isGanit(person) ? 'From the nearest Ganit office' : 'From the client office';
     return h('table', { class: 'days' },
-      h('thead', {}, h('tr', {}, ['Date', 'Clock-in', 'Clock-out', 'Where', 'From the client office']
+      h('thead', {}, h('tr', {}, ['Date', 'Clock-in', 'Clock-out', 'Where', from]
         .map((title) => h('th', { scope: 'col', text: title })))),
       h('tbody', {}, person.day_list.map((day) => h('tr', {},
         h('td', { class: 'tight' }, h('span', { class: `swatch cell is-${day.state}`, 'aria-hidden': 'true' }), dayTitle(day.date),
-          h('span', { class: 'visually-hidden', text: `, ${STATE_WORDS[day.state]}` })),
+          h('span', { class: 'visually-hidden', text: `, ${stateWord(day.state, person)}` })),
         h('td', { class: 'tight', text: day.in || '–' }),
         h('td', { class: 'tight', text: day.out || '–' }),
-        h('td', { class: 'where' }, place(day)),
+        h('td', { class: 'where' }, place(day, person)),
         h('td', { class: 'tight', text: distance(day.distance_m) || '–' })))));
   }
 
@@ -553,16 +623,20 @@
   function showTip(cell) {
     const found = cells.get(cell.dataset.key);
     if (!found) return;
-    const { day, iso } = found;
+    const { day, iso, person } = found;
+    const ganit = isGanit(person);
     const tip = $('#tip');
-    const lines = [h('strong', { text: STATE_WORDS[day ? day.state : 'none'] }), h('span', { text: dayTitle(iso) })];
+    const lines = [h('strong', { text: stateWord(day ? day.state : 'none', person) }), h('span', { text: dayTitle(iso) })];
     if (day) {
       const times = [day.in && `In ${day.in}`, day.out && `Out ${day.out}`].filter(Boolean).join(' · ');
       if (times) lines.push(h('span', { text: times }));
       if (day.state === 'out') {
-        const where = day.ganit_office ? 'Ganit office' : distance(day.distance_m) && `${distance(day.distance_m)} from the client office`;
+        const from = ganit ? 'from the nearest Ganit office' : 'from the client office';
+        const where = day.ganit_office ? 'Ganit office' : distance(day.distance_m) && `${distance(day.distance_m)} ${from}`;
         if (where) lines.push(h('span', { text: where }));
-        if (day.client_office_at) lines.push(h('span', { text: `At the client office at ${day.client_office_at}` }));
+        if (day.client_office_at) {
+          lines.push(h('span', { text: `${ganit ? 'At a Ganit office' : 'At the client office'} at ${day.client_office_at}` }));
+        }
       } else if (day.state === 'in' && (day.office || day.ganit_office)) {
         lines.push(h('span', { text: day.ganit_office || day.office }));
       }
@@ -618,6 +692,7 @@
     const shown = {
       client: at('client') || '',
       name: at('site_name') || '',
+      address: at('address') || '',
       position: at('lat') && at('lon') ? `${at('lat')}, ${at('lon')}` : '',
       radius: at('radius_m') ? String(Number(at('radius_m'))) : '',
       status: STATUSES.some(([value]) => value === status) ? status : 'candidate',
@@ -625,7 +700,7 @@
     return { cells, isNew, was: { ...shown }, ...shown, problems: [] };
   }
 
-  const blankNew = (row) => row.isNew && !`${row.client}${row.name}${row.position}${row.radius}`.trim();
+  const blankNew = (row) => row.isNew && !`${row.client}${row.name}${row.address}${row.position}${row.radius}`.trim();
   const edited = (row) => !blankNew(row) && (row.isNew || EDITED.some((key) => row[key] !== row.was[key]));
   const tableChanged = (table) => table.removed || table.rows.some(edited);
   const officesDirty = () => Boolean(state.offices) && state.offices.tables.some(tableChanged);
@@ -646,7 +721,9 @@
 
   /* Clients the Details file names, once a check has run: an office for any other name is never used. */
   function detailsClients() {
-    return state.result ? new Set(state.result.people.map((person) => norm(person.client))) : null;
+    if (!state.result) return null;
+    return new Set(state.result.people.filter((person) => person.group !== 'ganit' && person.client)
+      .map((person) => norm(person.client)));
   }
 
   function clientHint(row) {
@@ -669,6 +746,7 @@
       if (!edited(row)) return cells;
       if (table.hasClient) cells[col('client')] = row.client.trim().replace(/\s+/g, ' ');
       cells[col('site_name')] = row.name.trim() || null;
+      cells[col('address')] = row.address.trim().replace(/\s+/g, ' ') || null;
       cells[col('status')] = row.status;
       cells[col('radius_m')] = row.radius.trim() || null;
       if (row.position !== row.was.position) {
@@ -796,6 +874,7 @@
     return h('div', { class: `office${table.hasClient ? '' : ' office--ganit'}` },
       table.hasClient && text('client', 'Client', { list: 'office-clients' }),
       text('name', 'Office name'),
+      text('address', 'Address'),
       text('position', 'Latitude, longitude', { placeholder: 'Paste from Google Maps' }),
       text('radius', 'Radius (m)', { inputmode: 'numeric', placeholder: String(radiusDefault()) }),
       h('label', { class: 'field', 'data-area': 'status' }, h('span', { class: 'field__label', text: 'Status' }),
@@ -805,6 +884,10 @@
         onclick: () => {
           table.rows.splice(table.rows.indexOf(row), 1);
           if (!row.isNew) table.removed = true;
+          const offices = state.offices;    // the office that could not be saved is gone: so is its note
+          if (offices.note && /needs? fixing/.test(offices.note[2]) && !offices.tables.some((t) => t.rows.some((r) => r.problems.length))) {
+            offices.note = null;
+          }
           drawOffices();
           touched();
         } }, cross()));
@@ -821,7 +904,8 @@
       section.append(notice('error', `${table.file} could not be read.`, table.error));
       return section;
     }
-    const heads = [table.hasClient && 'Client', 'Office name', 'Latitude, longitude', 'Radius (m)', 'Status', ''].filter((x) => x !== false);
+    const heads = [table.hasClient && 'Client', 'Office name', 'Address', 'Latitude, longitude', 'Radius (m)', 'Status', '']
+      .filter((x) => x !== false);
     section.append(
       h('div', { class: `office-head${table.hasClient ? '' : ' office-head--ganit'}`, 'aria-hidden': 'true' },
         heads.map((head) => h('span', { text: head }))),
@@ -837,8 +921,9 @@
   function drawOffices() {
     const offices = state.offices;
     const known = new Map();
-    for (const client of [...offices.clients, ...(state.result ? state.result.people.map((person) => person.client) : [])]) {
-      if (!known.has(norm(client))) known.set(norm(client), client);
+    const fromDetails = state.result ? state.result.people.filter((person) => person.group !== 'ganit').map((person) => person.client) : [];
+    for (const client of [...offices.clients, ...fromDetails]) {
+      if (client && !known.has(norm(client))) known.set(norm(client), client);
     }
     const nodes = [h('h1', { text: 'Offices' })];
     if (offices.note) nodes.push(notice(...offices.note));
@@ -944,17 +1029,20 @@
         recheck('The office tables changed. The dashboard now uses them.');
       }
     });
+    // a tile's list closes on a click anywhere else, and on Escape, which gives the focus back to its tile
     document.addEventListener('click', (event) => {
-      if (state.view.menu && !event.target.closest('.kpi--menu')) {
-        state.view.menu = false;
+      if (state.view.menu && state.result && !event.target.closest('.kpi--menu')) {
+        state.view.menu = '';
         drawKpis();
       }
     });
     document.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape' || !state.view.menu) return;
-      state.view.menu = false;
+      if (event.key !== 'Escape' || !state.view.menu || !state.result) return;
+      const open = state.view.menu;
+      state.view.menu = '';
       drawKpis();
-      $('[data-focus="kpi-clients"]').focus();
+      const tile = $(`[data-focus="kpi-${open}"]`);
+      if (tile) tile.focus();
     });
     window.addEventListener('beforeunload', (event) => {
       if (!officesDirty()) return;

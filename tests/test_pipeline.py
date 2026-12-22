@@ -226,24 +226,29 @@ def test_the_report_is_a_summary_and_every_clock_in(month):
     assert book.sheetnames == ["Summary", "Clock-in details"]
 
     summary = _rows(book["Summary"])
-    assert summary[0] == ["Employee name", "Client", "Total clock-ins", "Clock-ins at client office",
-                          "Clock-ins outside client office", "Clock-ins with no clock-out"]
-    bala, asha, dev, chitra = summary[1:5]                                  # most outside first
-    assert [bala[:2], asha[:2], dev[:2], chitra[:2]] == [["Bala", "Acme"], ["Asha", "Acme"], ["Dev", "Acme"],
-                                                         ["Chitra", "Kite (no confirmed office)"]]
-    assert bala[2:] == [6, 1, 4, 4]          # 6 clock-ins: 1 at the office, 4 outside, 1 with no location (in neither)
-    assert asha[2:] == [5, 5, 0, 0]
-    assert dev[2:] == [0, 0, 0, 0]                                          # Dev has no punches at all
-    assert chitra[2:] == [1, None, None, 1]                                 # Kite has no verified office
+    assert summary[0] == ["Employee name", "Works at", "Client or Ganit office", "Total clock-ins",
+                          "Clock-ins at their office", "Clock-ins outside their office", "Clock-ins with no clock-out"]
+    bala, asha, dev, chitra, visitor = summary[1:6]             # client staff first, most outside first
+    assert [bala[:3], asha[:3], dev[:3], chitra[:3]] == [
+        ["Bala", "Client office", "Acme"], ["Asha", "Client office", "Acme"], ["Dev", "Client office", "Acme"],
+        ["Chitra", "Client office", "Kite (no confirmed office)"]]
+    assert bala[3:] == [6, 1, 4, 4]          # 6 clock-ins: 1 at the office, 4 outside, 1 with no location (in neither)
+    assert asha[3:] == [5, 5, 0, 0]
+    assert dev[3:] == [0, 0, 0, 0]                                          # Dev has no punches at all
+    assert chitra[3:] == [1, None, None, 1]                                 # Kite has no verified office
+    # X9 is in the export but not in Details: Ganit office staff, judged against the Ganit offices
+    assert visitor == ["Person X9", "Ganit office", "Ganit Office Mumbai", 3, 0, 3, 3]
+    assert len(summary) == 6
 
     details = _rows(book["Clock-in details"])
-    assert details[0] == ["Employee number", "Employee name", "Client", "Date", "Day", "Clock-in",
-                          "Clock-in counted as", "Clocked in at", "Clock-in address",
-                          "Distance from client office (km)", "Client office measured from", "Clock-in latitude",
+    assert details[0] == ["Employee number", "Employee name", "Works at", "Client or Ganit office", "Date", "Day",
+                          "Clock-in", "Clock-in counted as", "Clocked in at", "Clock-in address",
+                          "Distance from their office (km)", "Office measured from", "Clock-in latitude",
                           "Clock-in longitude", "Clock-out", "Clocked out at", "Clock-out address",
                           "Hours, clock-in to clock-out"]
-    assert len(details) - 1 == 5 + 6 + 1                                    # one row per clock-in
-    rows = [row for row in details[1:] if row[1] == "Bala"]
+    assert len(details) - 1 == 5 + 6 + 1 + 3                                # one row per clock-in, X9's too
+    rows = [row[:2] + row[3:] for row in details[1:] if row[1] == "Bala"]   # without Works at: as before
+    assert all(row[2] == "Client office" for row in details[1:] if row[1] == "Bala")
     assert [row[3].day for row in rows] == [2, 3, 4, 5, 6, 6] and rows[0][4] == "Mon"
     assert [row[5] for row in rows] == ["09:40"] * 5 + ["19:00"]
     assert [row[6] for row in rows] == ["Outside client office"] * 4 + ["No location", "At client office"]
@@ -256,7 +261,14 @@ def test_the_report_is_a_summary_and_every_clock_in(month):
     assert rows[1][13:15] == ["17:00", "Client office, ACME-01"] and _hm(rows[1][16]) == (7, 20)
     assert rows[5][13:15] == ["00:10 (next day)", "Away from the client office"] and _hm(rows[5][16]) == (5, 10)
     assert not rows[0][13] and rows[0][16] is None                         # no clock-out that day
-    assert book["Clock-in details"]["G2"].fill.fgColor.rgb.endswith("D5EDE2")   # Asha, at the client office
+    visits = [row for row in details[1:] if row[1] == "Person X9"]
+    assert [row[2:4] for row in visits] == [["Ganit office", "Ganit Office Mumbai"]] * 3
+    assert [row[7] for row in visits] == ["Outside Ganit office"] * 3
+    assert [row[8] for row in visits] == ["Away from the Ganit offices"] * 3
+    assert [row[11] for row in visits] == ["GANIT-A"] * 3 and visits[0][10] == 20.0   # 20 km from the Ganit office
+    assert details[-1][1] == "Person X9"                                    # client staff first
+    assert book["Clock-in details"]["H2"].fill.fgColor.rgb.endswith("D5EDE2")   # Asha, at the client office
+    assert book["Clock-in details"][f"H{len(details)}"].fill.fgColor.rgb.endswith("FDE6D6")   # X9, outside
 
 
 def test_the_working_sheets_are_written_only_when_asked_for(month):

@@ -82,8 +82,13 @@ def main(argv: list[str] | None = None) -> int:
     employees = result.punches["emp_no"].nunique()
     print(f"{result.label}: {len(prep.punches):,} punches in the export, {len(result.punches):,} from "
           f"{employees} of the {len(prep.employees)} client-deployed employees in Details.")
-    counted = result.clockins[["inside", "outside"]].sum()
-    print(f"Clock-ins:    {int(counted['inside']):,} at the client office | {int(counted['outside']):,} outside it")
+    for works_at, rows in result.clockins.groupby("works_at", sort=False):
+        counted = rows[["inside", "outside"]].sum()
+        checked = rows["inside"].notna().sum()
+        print(f"{works_at} staff: {len(rows)} | " + (
+            f"clock-ins {int(counted['inside']):,} at their office, {int(counted['outside']):,} outside it"
+            + (f" ({len(rows) - checked} not checked: no confirmed office)" if checked < len(rows) else "")
+            if checked else "not checked: no confirmed office to measure from"))
     print(_line("Punch labels:", result.punch_counts))
     print(_line("Day statuses:", result.day_counts))
     print(_line("Exceptions:", result.exceptions["type"].value_counts(sort=False).to_dict()))

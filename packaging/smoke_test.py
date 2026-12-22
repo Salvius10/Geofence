@@ -7,7 +7,8 @@
 The app runs with a new, empty folder of its own (GEOFENCE_DATA), never the user's. The check:
   1. a first start makes the three office tables, answers as this app, and stops when asked;
   2. a start with test office tables serves the page, checks a clock-ins export laid out as the HRMS writes
-     it (title lines, a 5-day week) and gives the right days and a two-sheet Excel report;
+     it (title lines, a 5-day week, client staff and a Ganit office employee) and gives the right days and a
+     two-sheet Excel report;
   3. a second start finds the copy already running and leaves it alone;
   4. an office table saved from the Offices page is written;
   5. it stops when asked, cleans up, and its log has no error in it.
@@ -143,14 +144,19 @@ class Running:
 
 # ------------------------------------------------------------------ test files
 
+GANIT_OFFICE = north_of(OFFICE, 25_000)
+
+
 def week_files(folder: Path) -> tuple[Path, Path]:
-    """A 5-day week laid out as the HRMS writes it: G1 at the client office every day, G2 at it on 2 days."""
+    """A 5-day week laid out as the HRMS writes it: G1 at the client office every day, G2 at it on 2 days,
+    and G3, not in Details (Ganit office staff), at the Ganit office on 4 days."""
     rows = []
     for day in (7, 8, 9, 10, 11):
         stamp = f"{day:02d}-Dec-2026"
         rows += [punch("G1", f"{stamp} 09:30:00", "In", OFFICE), punch("G1", f"{stamp} 18:30:00", "Out", OFFICE)]
         at = north_of(OFFICE, 120) if day in (7, 8) else FAR_AWAY
         rows += [punch("G2", f"{stamp} 10:00:00", "In", at), punch("G2", f"{stamp} 19:00:00", "Out", at)]
+        rows += [punch("G3", f"{stamp} 09:00:00", "In", GANIT_OFFICE if day != 9 else FAR_AWAY, name="Chitra")]
     clockins = write_export(export_frame(rows), folder / "Remote clock-ins - test.xlsx", ("07-Dec-2026", "11-Dec-2026"))
     details = write_xlsx(details_frame([("G1", "Asha", "Pune", "Acme"), ("G2", "Bala", "Pune", "Acme")]),
                          folder / "Details.xlsx")
@@ -182,7 +188,8 @@ def run(app: Path, headless: bool) -> None:
         running.stop()
 
         print("2. A 5-day week, with test office tables")
-        write_masters(data / "master", client_sites=[site("ACME-01", "Acme", OFFICE)])
+        write_masters(data / "master", client_sites=[site("ACME-01", "Acme", OFFICE)],
+                      ganit_sites=[site("GANIT-01", "Ganit", GANIT_OFFICE)])
         clockins, details = week_files(work)
         running = Running(exe, data, headless)
         code, kind, page = request(running.url)
@@ -193,17 +200,23 @@ def run(app: Path, headless: bool) -> None:
         check(answer["period"] == {"start": "2026-12-07", "end": "2026-12-11", "label": "7–11 December 2026"},
               f"the period is read from the title line: {answer['period']['label']}")
         people = {person["number"]: person for person in answer["people"]}
-        check(set(people) == {"G1", "G2"}, "both employees are on the dashboard")
+        check(set(people) == {"G1", "G2", "G3"}, "all three employees are on the dashboard")
+        check([people[n]["group"] for n in ("G1", "G2", "G3")] == ["client", "client", "ganit"],
+              "two client staff and one Ganit office employee")
         check((people["G1"]["inside"], people["G1"]["days"]) == (5, 5), "Asha: 5 of 5 days at the client office")
         check((people["G2"]["inside"], people["G2"]["days"]) == (2, 5), "Bala: 2 of 5 days at the client office")
+        check((people["G3"]["inside"], people["G3"]["days"]) == (4, 5), "Chitra: 4 of 5 days at a Ganit office")
         check(answer["report_name"] == "report_2026-12-07_to_2026-12-11.xlsx", f"report name {answer['report_name']}")
         book = load_workbook(stdlib_io.BytesIO(base64.b64decode(answer["report_b64"])), read_only=True)
         check(book.sheetnames[:2] == ["Summary", "Clock-in details"], f"the report's sheets: {book.sheetnames}")
         summary = list(book["Summary"].iter_rows(values_only=True))
         header = list(summary[0])
-        check(header[:3] == ["Employee name", "Client", "Total clock-ins"], "the Summary sheet's columns")
-        totals = {row[0]: row[2] for row in summary[1:] if row[0]}
-        check(totals == {"Asha": 5, "Bala": 5}, f"clock-ins per employee in the report: {totals}")
+        check(header[:4] == ["Employee name", "Works at", "Client or Ganit office", "Total clock-ins"],
+              "the Summary sheet's columns")
+        totals = {row[0]: (row[1], row[3], row[4]) for row in summary[1:] if row[0]}
+        check(totals == {"Asha": ("Client office", 5, 5), "Bala": ("Client office", 5, 2),
+                         "Chitra": ("Ganit office", 5, 4)},
+              f"clock-ins and clock-ins at their office per employee in the report: {totals}")
 
         print("3. A second start while it runs")
         second = subprocess.run([*exe, "--no-browser", "--headless"], env=os.environ | {"GEOFENCE_DATA": str(data)},

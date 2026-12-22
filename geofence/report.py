@@ -22,16 +22,19 @@ OPTIONAL_SHEETS = ("radius_check", "validation")
 
 # sheet key -> (sheet name, [(column in the data, header in the report)])
 LAYOUT: dict[str, tuple[str, list[tuple[str, str]]]] = {
+    # "Their office": the client's offices for client staff, any Ganit office for the Ganit office staff.
     "clockins": ("Summary", [
-        ("name", "Employee name"), ("client_office", "Client"), ("clockins", "Total clock-ins"),
-        ("inside", "Clock-ins at client office"), ("outside", "Clock-ins outside client office"),
+        ("name", "Employee name"), ("works_at", "Works at"), ("client_office", "Client or Ganit office"),
+        ("clockins", "Total clock-ins"),
+        ("inside", "Clock-ins at their office"), ("outside", "Clock-ins outside their office"),
         ("no_clock_out", "Clock-ins with no clock-out"),
     ]),
     "clockin_details": ("Clock-in details", [
-        ("emp_no", "Employee number"), ("name", "Employee name"), ("client_office", "Client"),
+        ("emp_no", "Employee number"), ("name", "Employee name"), ("works_at", "Works at"),
+        ("client_office", "Client or Ganit office"),
         ("date", "Date"), ("weekday", "Day"), ("in_time", "Clock-in"), ("counted", "Clock-in counted as"),
         ("in_where", "Clocked in at"), ("in_address", "Clock-in address"),
-        ("distance_km", "Distance from client office (km)"), ("office", "Client office measured from"),
+        ("distance_km", "Distance from their office (km)"), ("office", "Office measured from"),
         ("lat", "Clock-in latitude"), ("lon", "Clock-in longitude"),
         ("out_time", "Clock-out"), ("out_where", "Clocked out at"), ("out_address", "Clock-out address"),
         ("hours", "Hours, clock-in to clock-out"),
@@ -104,8 +107,8 @@ LAYOUT: dict[str, tuple[str, list[tuple[str, str]]]] = {
 }
 
 EMPTY_NOTE = {
-    "clockins": "Details lists no client-deployed employees.",
-    "clockin_details": "No clock-ins from client-deployed employees this month.",
+    "clockins": "No employees: the export and Details list nobody.",
+    "clockin_details": "No clock-ins in this period.",
     "exceptions": "No exceptions this month.",
     "proposed": "No anchor would move by more than the calibration threshold. Nothing to approve.",
     "candidates": "No cluster of weekday-morning In punches was found.",
@@ -129,7 +132,8 @@ _HEADER_FILL = PatternFill("solid", fgColor="1F3A5F")
 _HEADER_FONT = Font(bold=True, color="FFFFFF")
 _WRAPPED = {"note", "detail", "calibration", "address", "value", "place", "in_address", "out_address"}
 # The clock-in rows are coloured by what they count as, in light tints of the page's colours.
-COUNTED_FILL = {classify.AT_OFFICE: "D5EDE2", classify.OUTSIDE: "FDE6D6"}
+COUNTED_FILL = {classify.AT_OFFICE: "D5EDE2", classify.AT_GANIT: "D5EDE2",
+                classify.OUTSIDE: "FDE6D6", classify.OUTSIDE_GANIT: "FDE6D6"}
 _MAX_WIDTH = 70
 
 

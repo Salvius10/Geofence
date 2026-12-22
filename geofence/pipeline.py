@@ -60,7 +60,7 @@ class Result:
     preview: bool
     clockins: pd.DataFrame          # the report: one row per employee, clock-ins and hours at and outside the office
     clockin_details: pd.DataFrame   # the report: every clock-in with its clock-out, where and how long
-    summary: pd.DataFrame
+    summary: pd.DataFrame           # client-deployed employees (the working sheets are about them)
     daily: pd.DataFrame
     punches: pd.DataFrame
     exceptions: pd.DataFrame
@@ -76,6 +76,10 @@ class Result:
     months: list[str] = field(default_factory=list)   # a long export's months, for choosing another one
     client_offices: pd.DataFrame = field(default_factory=pd.DataFrame)   # the offices the labels were measured from
     ganit_offices: pd.DataFrame = field(default_factory=pd.DataFrame)
+    # The Ganit office staff: everyone in the export who is not client-deployed, judged against the Ganit offices
+    staff_summary: pd.DataFrame = field(default_factory=pd.DataFrame)    # the columns of summary
+    staff_daily: pd.DataFrame = field(default_factory=pd.DataFrame)      # the columns of daily
+    staff_punches: pd.DataFrame = field(default_factory=pd.DataFrame)
 
     @property
     def label(self) -> str:
@@ -177,6 +181,16 @@ def _label(prep: Prepared, settings: Settings, statuses: tuple[str, ...]):
     return client_sites, ganit_sites, labelled, daily
 
 
+def _label_staff(prep: Prepared, settings: Settings, ganit_sites: pd.DataFrame):
+    """The Ganit office staff, their labelled punches and their days, judged against the usable Ganit offices."""
+    staff = classify.ganit_staff(prep.punches, prep.employees)
+    mine = prep.punches[prep.punches["emp_no"].isin(set(staff["emp_no"]))].reset_index(names="source_row")
+    mine = mine.merge(staff[["emp_no", "name"]], on="emp_no", how="left")
+    labelled = classify.label_staff_punches(mine, ganit_sites, settings)
+    daily = classify.daily_status(labelled, settings, office=GANIT_OFFICE)
+    return staff, labelled, daily
+
+
 def _counts(series: pd.Series) -> dict[str, int]:
     found = series.value_counts()
     return {label: int(found.get(label, 0)) for label in LABELS}
@@ -192,8 +206,12 @@ def evaluate(prep: Prepared, settings: Settings, include_candidates: bool = Fals
     client_sites, ganit_sites, labelled, daily = _label(prep, settings, statuses)
 
     summary = classify.summarise(daily, prep.employees, labelled, client_sites, settings)
-    clockins, clockin_details = classify.clockin_report(labelled, prep.employees, client_sites, settings,
-                                                        ganit_sites)
+    staff, staff_labelled, staff_daily = _label_staff(prep, settings, ganit_sites)
+    staff_summary = classify.summarise_staff(staff_daily, staff, ganit_sites)
+    everyone = pd.concat([labelled.assign(group=classify.CLIENT_GROUP),
+                          staff_labelled.assign(group=classify.GANIT_GROUP)], ignore_index=True)
+    clockins, clockin_details = classify.clockin_report(everyone, prep.employees, client_sites, settings,
+                                                        ganit_sites, staff)
     health = anchors.site_health(prep.punches, prep.employees, prep.client_sites, prep.ganit_sites,
                                  settings, statuses)
     proposed = anchors.proposed_updates(health, settings)
@@ -209,6 +227,7 @@ def evaluate(prep: Prepared, settings: Settings, include_candidates: bool = Fals
         run_info=pd.DataFrame(), punch_counts=_counts(labelled["label"]), day_counts=_counts(daily["status"]),
         offices_used=len(client_sites), months=prep.stats["months"],
         client_offices=client_sites, ganit_offices=ganit_sites,
+        staff_summary=staff_summary, staff_daily=staff_daily, staff_punches=staff_labelled,
     )
     result.run_info = _run_info(prep, settings, result, statuses, len(ganit_sites))
     return result
@@ -280,6 +299,9 @@ def _run_info(prep: Prepared, settings: Settings, result: Result, statuses: tupl
         ("Client-deployed employees in Details", info["employees"]),
         ("Their punches (the Punches sheet)", len(result.punches)),
         ("Their employee-days (the Daily sheet)", len(result.daily)),
+        ("Ganit office staff (in the export, not client-deployed)", len(result.staff_summary)),
+        ("Their punches", len(result.staff_punches)),
+        ("Their employee-days", len(result.staff_daily)),
     ]
     if stats["unreadable_coordinates"]:
         rows.append(("Punches with unreadable coordinates", stats["unreadable_coordinates"]))

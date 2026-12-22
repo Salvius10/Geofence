@@ -108,47 +108,63 @@ def _office_names(offices: pd.DataFrame) -> dict[str, str]:
 
 
 def attendance(result: pipeline.Result, settings: Settings) -> list[dict]:
-    """One entry per client-deployed employee: every day they clocked in, and whether it was at the client office.
+    """One entry per person: the client-deployed employees, then the Ganit office staff (everyone else in
+    the export). Every day they clocked in, and whether it was at their office.
 
-    A day is "in" when its status is Client office (and Ganit office when
-    ganit_counts_as_present is set). Remote, Review and the other Ganit office
-    days are "out". Site unknown and No location days cannot be judged, so they
-    are "unchecked" and in neither count.
+    group: "client" or "ganit". client: the client ("" for the Ganit office staff). base: their Location in
+    the export, such as "Ganit Office Mumbai". checked: there is an office to measure them from (their
+    client's for client staff, any Ganit office for the Ganit office staff).
+
+    A day is "in" when it was at their office: Client office for client staff (and Ganit office when
+    ganit_counts_as_present is set), Ganit office for the Ganit office staff. Remote, Review and a client
+    employee's other Ganit office days are "out". Site unknown and No location days cannot be judged, so
+    they are "unchecked" and in neither count. For the Ganit office staff, office and distance_m are the
+    nearest Ganit office, and client_office_at is when a later punch that day was at a Ganit office.
     """
-    present, away = classify.judged(settings)
     client_offices = _office_names(result.client_offices)
     ganit_offices = _office_names(result.ganit_offices)
-    checked = set(result.client_offices["client_key"]) if not result.client_offices.empty else set()
-    by_employee = dict(tuple(result.daily.groupby("emp_no", sort=False)))
+    checked_clients = set(result.client_offices["client_key"]) if not result.client_offices.empty else set()
+    ganit_checked = not result.ganit_offices.empty
+    groups = [
+        (classify.CLIENT_GROUP, result.summary, result.daily, client_offices),
+        (classify.GANIT_GROUP, result.staff_summary, result.staff_daily, ganit_offices),
+    ]
     people = []
-    for person in result.summary.itertuples(index=False):
-        days = by_employee.get(person.emp_no)
-        day_list = [] if days is None else [
-            {
-                "date": day.work_date.strftime("%Y-%m-%d"),
-                "state": "in" if day.status in present else "out" if day.status in away else "unchecked",
-                "in": _text(day.first_in),
-                "out": _text(day.last_out),
-                "distance_m": None if pd.isna(day.distance_m) else int(round(day.distance_m)),
-                "office": client_offices.get(day.nearest_office) if _text(day.nearest_office) else None,
-                "ganit_office": ganit_offices.get(day.ganit_office, day.ganit_office)
-                                if day.status == GANIT_OFFICE else None,
-                "no_location": day.status == NO_LOCATION,
-                "address": _text(day.address),
-                "client_office_at": _text(day.client_office_at),
-            }
-            for day in days.itertuples(index=False)
-        ]
-        states = [day["state"] for day in day_list]
-        people.append({
-            "number": _text(person.emp_no), "name": _text(person.name), "client": _text(person.client),
-            "checked": io.norm_key(person.client) in checked,     # the client has an office to measure from
-            "days": len(day_list),
-            "inside": states.count("in"),
-            "outside": states.count("out"),
-            "unchecked": states.count("unchecked"),
-            "day_list": day_list,
-        })
+    for group, summary, daily, offices in groups:
+        if summary.empty:
+            continue
+        present, away = classify.judged(settings, group)
+        by_employee = dict(tuple(daily.groupby("emp_no", sort=False))) if not daily.empty else {}
+        for person in summary.itertuples(index=False):
+            days = by_employee.get(person.emp_no)
+            day_list = [] if days is None else [
+                {
+                    "date": day.work_date.strftime("%Y-%m-%d"),
+                    "state": "in" if day.status in present else "out" if day.status in away else "unchecked",
+                    "in": _text(day.first_in),
+                    "out": _text(day.last_out),
+                    "distance_m": None if pd.isna(day.distance_m) else int(round(day.distance_m)),
+                    "office": offices.get(day.nearest_office) if _text(day.nearest_office) else None,
+                    "ganit_office": ganit_offices.get(day.ganit_office, day.ganit_office)
+                                    if day.status == GANIT_OFFICE else None,
+                    "no_location": day.status == NO_LOCATION,
+                    "address": _text(day.address),
+                    "client_office_at": _text(day.client_office_at),
+                }
+                for day in days.itertuples(index=False)
+            ]
+            states = [day["state"] for day in day_list]
+            client = _text(person.client) if group == classify.CLIENT_GROUP else None
+            people.append({
+                "number": _text(person.emp_no), "name": _text(person.name), "group": group,
+                "client": client or "", "base": _text(person.hrms_location) or "",
+                "checked": io.norm_key(client) in checked_clients if group == classify.CLIENT_GROUP else ganit_checked,
+                "days": len(day_list),
+                "inside": states.count("in"),
+                "outside": states.count("out"),
+                "unchecked": states.count("unchecked"),
+                "day_list": day_list,
+            })
     return people
 
 
@@ -181,6 +197,9 @@ def run_month(app: App, clockins: Upload, details: Upload, month: str | None, pr
                     for site, client, name in zip(result.client_offices.get("site_id", []),
                                                   result.client_offices.get("client", []),
                                                   result.client_offices.get("site_name", []))],
+        "ganit_offices": [{"name": _text(name) or site}                         # the Ganit offices measured from
+                          for site, name in zip(result.ganit_offices.get("site_id", []),
+                                                result.ganit_offices.get("site_name", []))],
         "day_counts": result.day_counts,
         "report_name": result.report_name,
         "report_b64": base64.b64encode(workbook.getvalue()).decode("ascii"),

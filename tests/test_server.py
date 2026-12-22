@@ -125,12 +125,22 @@ def test_a_run_answers_with_every_day_of_every_person_and_the_excel_report(app):
     assert "tables" not in body                                     # the sheets stay in the Excel report
 
     people = {person["number"]: person for person in body["people"]}
-    assert list(people) == ["G1", "G2", "G4", "G3"]                 # everyone in Details, punches or not
+    # everyone in Details, punches or not, then the Ganit office staff: in the export, not in Details
+    assert list(people) == ["G1", "G2", "G4", "G3", "X9"]
+    assert [p["group"] for p in people.values()] == ["client"] * 4 + ["ganit"]
     counts = {number: (p["checked"], p["days"], p["inside"], p["outside"], p["unchecked"])
               for number, p in people.items()}
     assert counts == {"G1": (True, 5, 5, 0, 0), "G2": (True, 5, 0, 5, 0), "G4": (True, 0, 0, 0, 0),
-                      "G3": (False, 1, 0, 0, 1)}                    # Kite's only office is not confirmed
-    assert (people["G2"]["name"], people["G2"]["client"]) == ("Bala", "Acme")
+                      "G3": (False, 1, 0, 0, 1),                    # Kite's only office is not confirmed
+                      "X9": (True, 3, 0, 3, 0)}                     # 20 km from the Ganit office, 3 days
+    assert (people["G2"]["name"], people["G2"]["client"], people["G2"]["base"]) == ("Bala", "Acme",
+                                                                                     "Ganit Office Mumbai")
+    assert (people["X9"]["name"], people["X9"]["client"], people["X9"]["base"]) == ("Person X9", "",
+                                                                                     "Ganit Office Mumbai")
+    visit = people["X9"]["day_list"][0]
+    assert (visit["state"], visit["office"], visit["distance_m"], visit["ganit_office"]) == ("out", "GANIT-A",
+                                                                                            20000, None)
+    assert body["ganit_offices"] == [{"name": "GANIT-A"}]
     assert people["G4"]["day_list"] == []
 
     at_office = people["G1"]["day_list"][0]
@@ -156,10 +166,13 @@ def test_a_run_answers_with_every_day_of_every_person_and_the_excel_report(app):
     assert body["up_to_date"] is True
     book = load_workbook(io.BytesIO(base64.b64decode(body["report_b64"])))
     assert book.sheetnames == ["Summary", "Clock-in details"]        # the report is these two sheets only
-    assert [cell.value for cell in book["Summary"][1]][:5] == [
-        "Employee name", "Client", "Total clock-ins", "Clock-ins at client office", "Clock-ins outside client office"]
-    assert [cell.value for cell in book["Summary"][2]][:5] == ["Bala", "Acme", 6, 1, 4]
-    assert book["Clock-in details"].max_row == 1 + 12                  # a row per clock-in of Asha, Bala and Chitra
+    assert [cell.value for cell in book["Summary"][1]][:6] == [
+        "Employee name", "Works at", "Client or Ganit office", "Total clock-ins", "Clock-ins at their office",
+        "Clock-ins outside their office"]
+    assert [cell.value for cell in book["Summary"][2]][:6] == ["Bala", "Client office", "Acme", 6, 1, 4]
+    assert [cell.value for cell in book["Summary"][6]][:6] == ["Person X9", "Ganit office", "Ganit Office Mumbai",
+                                                               3, 0, 3]
+    assert book["Clock-in details"].max_row == 1 + 12 + 3      # a row per clock-in of Asha, Bala, Chitra and X9
 
 
 def test_a_copy_started_before_the_program_changed_says_so(app, monkeypatch):
@@ -296,6 +309,83 @@ def test_a_bad_office_table_is_refused_and_the_file_is_left_alone(app):
     assert save(base, "client_sites", [["too", "short"]])[0] == 400
     assert save(base, "client_sites", "not rows")[0] == 400
     assert path.read_bytes() == original
+
+
+def ganit_office(**cells) -> list:
+    """A Ganit office row as the page sends it: no client (the app fills in "Ganit")."""
+    row = [None] * len(gio.SITE_COLUMNS)
+    for column, value in cells.items():
+        row[gio.SITE_COLUMNS.index(column)] = value
+    return row
+
+
+def test_a_ganit_office_can_be_added_by_hand_confirmed_and_read_back(app):
+    base, _, _, master = app
+    rows = call(f"{base}/api/master")[2]["tables"]["ganit_sites"]["rows"]
+    assert [row[0] for row in rows] == ["GANIT-A"]
+    added = ganit_office(site_id="GANIT-01", site_name="Ganit Hyderabad", address="Hitec City, Hyderabad",
+                         lat="17.4474", lon="78.3762", radius_m="300", status="candidate")
+    assert save(base, "ganit_sites", rows + [added])[0] == 200
+    assert call(f"{base}/api/status")[2]["offices"]["ganit_sites"] == {"candidate": 1, "verified": 1, "retired": 0}
+
+    rows = call(f"{base}/api/master")[2]["tables"]["ganit_sites"]["rows"]
+    rows[1][gio.SITE_COLUMNS.index("status")] = "verified"                  # confirm it
+    rows[1][gio.SITE_COLUMNS.index("verified_on")] = "2026-12-22"
+    status, _, body = save(base, "ganit_sites", rows)
+    assert status == 200 and body["saved"] == "ganit_sites.xlsx"
+
+    sites = gio.load_sites(master / "ganit_sites.xlsx", "ganit").set_index("site_id")
+    hyderabad = sites.loc["GANIT-01"]
+    assert (hyderabad["site_name"], hyderabad["address"], hyderabad["status"]) == \
+        ("Ganit Hyderabad", "Hitec City, Hyderabad", "verified")
+    assert (hyderabad["lat"], hyderabad["lon"], hyderabad["radius_m"]) == (17.4474, 78.3762, 300)
+    assert hyderabad["client"] == "Ganit" and hyderabad["verified_on"] == "2026-12-22"
+    shown = dict(zip(gio.SITE_COLUMNS, call(f"{base}/api/master")[2]["tables"]["ganit_sites"]["rows"][1]))
+    assert (shown["address"], shown["lat"], shown["lon"]) == ("Hitec City, Hyderabad", "17.4474", "78.3762")
+    assert call(f"{base}/api/status")[2]["offices"]["ganit_sites"]["verified"] == 2
+    assert len(list((master / "archive").glob("ganit_sites_*.xlsx"))) >= 2
+
+
+@pytest.mark.parametrize("change, reason", [
+    ({"status": "verified", "lat": None, "lon": None}, "a verified office needs lat and lon"),
+    ({"lat": "95"}, "lat must be -90 to 90 and lon -180 to 180"),
+    ({"lon": "east"}, "lon is not a number"),
+    ({"lon": None}, "lat and lon must both be filled or both be blank"),
+    ({"radius_m": "0"}, "radius_m must be above 0"),
+    ({"status": "maybe"}, "status must be one of candidate, verified, retired"),
+    ({"site_id": "ganit-a"}, "site_id is used more than once"),
+    ({"site_id": None}, "site_id is blank"),
+])
+def test_a_wrong_ganit_office_is_refused_and_the_file_is_left_alone(app, change, reason):
+    base, _, _, master = app
+    path = master / "ganit_sites.xlsx"
+    original = path.read_bytes()
+    rows = call(f"{base}/api/master")[2]["tables"]["ganit_sites"]["rows"]
+    added = ganit_office(site_id="GANIT-01", site_name="Ganit Hyderabad", lat="17.4474", lon="78.3762",
+                         status="candidate")
+    for column, value in change.items():
+        added[gio.SITE_COLUMNS.index(column)] = value
+    status, _, body = save(base, "ganit_sites", rows + [added])
+    assert status == 400 and reason in body["error"]
+    assert path.read_bytes() == original
+
+
+def test_a_ganit_office_confirmed_on_the_page_is_used_for_the_ganit_staff(app):
+    """X9 is in the export but not in Details: Ganit office staff. Their clock-ins are at OFFICE."""
+    base, clockins, details, _ = app
+    before = next(p for p in upload(base, {"clockins": clockins, "details": details})[2]["people"] if p["number"] == "X9")
+    assert before["group"] == "ganit" and before["checked"] and before["inside"] == 0
+
+    rows = call(f"{base}/api/master")[2]["tables"]["ganit_sites"]["rows"]
+    here = ganit_office(site_id="GANIT-01", site_name="Ganit Pune", lat=str(OFFICE[0]), lon=str(OFFICE[1]),
+                        status="verified")
+    assert save(base, "ganit_sites", rows + [here])[0] == 200
+
+    _, _, body = upload(base, {"clockins": clockins, "details": details})
+    after = next(p for p in body["people"] if p["number"] == "X9")
+    assert (after["inside"], after["days"]) == (before["days"], before["days"]) and after["days"] > 0
+    assert {day["ganit_office"] for day in after["day_list"]} == {"Ganit Pune"}
+    assert "Ganit Pune" in [office["name"] for office in body["ganit_offices"]]
 
 
 def test_a_missing_or_unreadable_office_table_is_reported_not_fatal(app):
