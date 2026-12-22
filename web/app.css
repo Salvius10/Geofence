@@ -32,6 +32,7 @@
   --in-track: light-dark(#d5ebe1, #2b4a3e);
   --empty: light-dark(#e9e9e9, #3a3a3a);
   --clocked: light-dark(#6b7f99, #8fa5c2);   /* a day clocked in with no office to judge it by (Ganit staff in Mumbai) */
+  --leave: light-dark(#8e44c8, #a66be0);     /* a day on approved leave (checked with the dataviz validator, both modes) */
   --empty-weekend: light-dark(#f5f5f5, #2c2c2c);
 
   /* one family, weights 400 and 500 only */
@@ -243,13 +244,13 @@ input[type="file"]:hover::file-selector-button { background: color-mix(in oklab,
 
 /* ------------------------------------------------------------ the two files */
 
-/* the two files and the button on one line: labels, controls, a reason under its own field */
+/* the three files and the button on one line: labels, controls, a reason under its own field */
 .files {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; grid-template-rows: repeat(3, auto);
-  gap: var(--s-2) var(--s-5); margin-top: var(--s-5); max-width: 64rem;
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; grid-template-rows: repeat(3, auto);
+  gap: var(--s-2) var(--s-5); margin-top: var(--s-5); max-width: 84rem;
 }
 .files > .field { grid-row: 1 / span 3; grid-template-rows: subgrid; }
-.files > .btn { grid-row: 2; grid-column: 3; min-width: 12.5rem; }
+.files > .btn { grid-row: 2; grid-column: 4; min-width: 12.5rem; }
 .files > .form__status { grid-row: 4; }
 
 .files-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s-4); margin-top: var(--s-1); }
@@ -413,6 +414,8 @@ th[aria-sort="descending"] .sort::after { border-top-color: currentColor; margin
 
 .rate { display: grid; grid-template-columns: minmax(0, 1fr) 4.5rem; column-gap: var(--s-3); align-items: center; }
 .rate__days { font-size: var(--t-small); font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* the days on leave under the bar */
+.rate-cell { display: grid; gap: 2px; align-content: center; }
 
 /* day by day: one square a day of the period. A short period (a week) keeps its squares at most 3rem wide. */
 .strip { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 3rem)); gap: 2px; }
@@ -425,6 +428,9 @@ th[aria-sort="descending"] .sort::after { border-top-color: currentColor; margin
   box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 .cell.is-clocked, .legend .is-clocked { background: var(--clocked); }
+.cell.is-leave, .legend .is-leave { background: var(--leave); }
+/* a half day of leave with a clock-in: the day's colour, with a purple foot */
+.cell.has-half-leave { box-shadow: inset 0 -6px 0 var(--leave); }
 .legend .is-none { background: var(--empty); }
 .strip .cell:hover { outline: 2px solid var(--ink); outline-offset: 1px; }
 
@@ -520,6 +526,10 @@ th[aria-sort="descending"] .sort::after { border-top-color: currentColor; margin
 }
 
 @media (max-width: 1023px) {
+  /* the three files on one line, the button under them */
+  .files { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .files > .btn { grid-row: 4; grid-column: 1; justify-self: start; margin-top: var(--s-3); }
+  .files > .form__status { grid-row: 5; }
   .clients { grid-template-columns: minmax(0, 1fr); }
   .people .c-client { display: none; }
   .people .c-name { width: 13rem; }

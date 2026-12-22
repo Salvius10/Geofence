@@ -30,7 +30,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from geofence import GANIT_OFFICE, NO_LOCATION, GeofenceError, classify, io, pipeline, report
+from geofence import GANIT_OFFICE, NO_LOCATION, GeofenceError, classify, io, leave, pipeline, report
 from geofence.settings import Settings, load_settings
 
 # In the packaged app (desktop.py, built with PyInstaller) the pages and the default settings are unpacked here.
@@ -123,11 +123,21 @@ def attendance(result: pipeline.Result, settings: Settings) -> list[dict]:
     employee's other Ganit office days are "out". Site unknown and No location days cannot be judged, so
     they are "unchecked" and in neither count. For the Ganit office staff, office and distance_m are the
     nearest Ganit office, and client_office_at is when a later punch that day was at a Ganit office.
+
+    Leave, when a leave file was given: each day carries leave ("full", "half" or None) and leave_type. A
+    full day of leave is "leave", whatever was clocked that day, and is in no count; so is a half day with
+    no clock-in, which is added to day_list. A half day with a clock-in is judged as usual. days counts the
+    days that are not "leave"; leave is the days on leave as the leave export counts them (a half day 0.5).
     """
     client_offices = _office_names(result.client_offices)
     ganit_offices = _office_names(result.ganit_offices)
     checked_clients = set(result.client_offices["client_key"]) if not result.client_offices.empty else set()
     ganit_checked = not result.ganit_offices.empty
+    on_leave: dict[str, dict[str, tuple[str, str]]] = {}
+    if result.leave_days is not None:
+        for emp, day, kind, kinds in zip(result.leave_days["emp_no"], result.leave_days["date"],
+                                         result.leave_days["kind"], result.leave_days["leave_type"]):
+            on_leave.setdefault(emp, {})[day.strftime("%Y-%m-%d")] = (kind, kinds)
     groups = [
         (classify.CLIENT_GROUP, result.summary, result.daily, client_offices),
         (classify.GANIT_GROUP, result.staff_summary, result.staff_daily, ganit_offices),
@@ -156,6 +166,18 @@ def attendance(result: pipeline.Result, settings: Settings) -> list[dict]:
                 }
                 for day in days.itertuples(index=False)
             ]
+            mine = on_leave.get(person.emp_no, {})
+            for day in day_list:
+                kind, kinds = mine.get(day["date"], (None, None))
+                day["leave"], day["leave_type"] = kind, kinds
+                if kind == leave.FULL:
+                    day["state"] = "leave"
+            clocked = {day["date"] for day in day_list}
+            day_list += [{"date": date, "state": "leave", "in": None, "out": None, "distance_m": None, "office": None,
+                          "ganit_office": None, "no_location": False, "address": None, "client_office_at": None,
+                          "leave": kind, "leave_type": kinds}
+                         for date, (kind, kinds) in mine.items() if date not in clocked]
+            day_list.sort(key=lambda day: day["date"])
             states = [day["state"] for day in day_list]
             client = _text(person.client) if group == classify.CLIENT_GROUP else None
             base = _text(person.hrms_location) or ""
@@ -167,18 +189,21 @@ def attendance(result: pipeline.Result, settings: Settings) -> list[dict]:
                 "client": client or "", "base": base, "section": section, "no_office": no_office,
                 "checked": io.norm_key(client) in checked_clients if group == classify.CLIENT_GROUP
                            else ganit_checked and not no_office,
-                "days": len(day_list),
+                "days": len(day_list) - states.count("leave"),
                 "inside": states.count("in"),
                 "outside": states.count("out"),
                 "unchecked": states.count("unchecked"),
+                "leave": sum(1.0 if day["leave"] == leave.FULL else 0.5 for day in day_list if day["leave"]),
                 "day_list": day_list,
             })
     return people
 
 
-def run_month(app: App, clockins: Upload, details: Upload, month: str | None, preview: bool) -> dict:
+def run_month(app: App, clockins: Upload, details: Upload, month: str | None, preview: bool,
+              leave_file: Upload | None = None) -> dict:
     """Label the period an uploaded export covers (a week, a month, ...) and answer with every employee's days
-    and the Excel report. month ("YYYY-MM") picks one month of an export longer than a month."""
+    and the Excel report. month ("YYYY-MM") picks one month of an export longer than a month. leave_file: the
+    leave requests export, or None."""
     started = time.perf_counter()
     with app.lock:
         settings = load_settings(app.config)
@@ -187,6 +212,8 @@ def run_month(app: App, clockins: Upload, details: Upload, month: str | None, pr
             stdlib_io.BytesIO(clockins.data), stdlib_io.BytesIO(details.data), app.master, settings,
             month=month, include_candidates=preview,
             clockins_name=clockins.filename, details_name=details.filename,
+            leave_file=stdlib_io.BytesIO(leave_file.data) if leave_file else None,
+            leave_name=leave_file.filename if leave_file else None,
         )
         workbook = stdlib_io.BytesIO()
         report.write_report(result, workbook)
@@ -209,6 +236,11 @@ def run_month(app: App, clockins: Upload, details: Upload, month: str | None, pr
                           for site, name in zip(result.ganit_offices.get("site_id", []),
                                                 result.ganit_offices.get("site_name", []))],
         "day_counts": result.day_counts,
+        # the leave file: None when none was given; days: the days on leave in the period, for anyone in it
+        "leave": None if result.leave_days is None else {
+            "name": leave_file.filename if leave_file else "",
+            "days": len(result.leave_days),
+        },
         "report_name": result.report_name,
         "report_b64": base64.b64encode(workbook.getvalue()).decode("ascii"),
         "stamp": stamp,
@@ -404,7 +436,7 @@ class Handler(BaseHTTPRequestHandler):
         if self._length() > MAX_UPLOAD_BYTES:
             self._discard_body()
             raise GeofenceError(f"The upload is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB. "
-                                "Check that these are the two .xlsx files.")
+                                "Check that these are the right .xlsx files.")
         return self.rfile.read(self._length())
 
     def _run(self) -> dict:
@@ -414,7 +446,9 @@ class Handler(BaseHTTPRequestHandler):
             raise GeofenceError("Choose both files first: the remote clock-ins export and Details.")
         month = fields.get("month")
         month = month.strip() if isinstance(month, str) else ""
-        return run_month(self.app, clockins, details, month or None, fields.get("preview") == "1")
+        leave_file = fields.get("leave")              # optional: the leave requests export
+        leave_file = leave_file if isinstance(leave_file, Upload) and leave_file.data else None
+        return run_month(self.app, clockins, details, month or None, fields.get("preview") == "1", leave_file)
 
     def _save(self, kind: str) -> dict:
         try:

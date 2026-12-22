@@ -31,6 +31,7 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Label remote clock-ins by client office, fully offline.")
     p.add_argument("--clockins", required=True, help="HRMS remote clock-ins export (.xlsx)")
     p.add_argument("--details", required=True, help="Details.xlsx: the client-deployed employees")
+    p.add_argument("--leave", help="optional: the leave requests export (.xlsx); approved leave days are marked")
     p.add_argument("--month", help="YYYY-MM. Default: the whole export when it covers a month or less "
                                    "(a week works too), else the month with the most punches")
     p.add_argument("--out", help="folder for the report. Default: the folder of the clock-ins file")
@@ -64,7 +65,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise GeofenceError("--radius-m must be above 0.")
             settings = replace(settings, radius_m=args.radius_m)
         io.archive_masters(args.master)
-        prep = pipeline.prepare(args.clockins, args.details, args.master, settings, args.month)
+        prep = pipeline.prepare(args.clockins, args.details, args.master, settings, args.month,
+                                leave_file=args.leave)
         result = pipeline.evaluate(prep, settings, include_candidates=args.preview)
         if args.compare_radii:
             result.radius_check = pipeline.radius_check(prep, settings, args.compare_radii, args.preview)

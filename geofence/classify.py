@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from . import CLIENT_OFFICE, GANIT_OFFICE, LABELS, NO_LOCATION, REMOTE, REVIEW, SITE_UNKNOWN
+from . import leave
 from .geo import best_site
 from .settings import Settings
 
@@ -302,9 +303,9 @@ def judged(settings: Settings, group: str = CLIENT_GROUP) -> tuple[set[str], set
 
 
 CLOCKIN_COLUMNS = ["emp_no", "name", "works_at", "client_office", "clockins", "inside", "outside",
-                   "hours_inside", "hours_outside", "unplaced", "no_clock_out"]
+                   "hours_inside", "hours_outside", "unplaced", "no_clock_out", "leave_days"]
 DETAIL_COLUMNS = ["emp_no", "name", "works_at", "client_office", "date", "weekday", "in_time", "counted",
-                  "in_where", "in_address", "distance_km", "office", "lat", "lon", "out_time", "out_where",
+                  "leave", "in_where", "in_address", "distance_km", "office", "lat", "lon", "out_time", "out_where",
                   "out_address", "hours"]
 
 # What a clock-in counts as in the report, for client staff and for the Ganit office staff.
@@ -313,6 +314,8 @@ AT_OFFICE, OUTSIDE, UNPLACED, NOT_CHECKED = ("At client office", "Outside client
 AT_GANIT, OUTSIDE_GANIT = "At Ganit office", "Outside Ganit office"
 # Ganit office staff whose Location has no Ganit office: listed, not judged.
 CLOCKED_NO_OFFICE, NO_GANIT_OFFICE = "Clocked in (no Ganit office)", "No Ganit office"
+# A clock-in on a day of full-day approved leave: in neither count, as the leave day is not a working day.
+ON_LEAVE = "On leave that day"
 COUNTED_AT = {AT_OFFICE, AT_GANIT}
 COUNTED_OUTSIDE = {OUTSIDE, OUTSIDE_GANIT}
 _DAY = pd.Timedelta(days=1)
@@ -351,7 +354,8 @@ def _sessions(punches: pd.DataFrame) -> list[tuple[dict | None, dict | None]]:
 
 def clockin_report(punches: pd.DataFrame, employees: pd.DataFrame, client_sites: pd.DataFrame,
                    settings: Settings, ganit_sites: pd.DataFrame | None = None,
-                   staff: pd.DataFrame | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+                   staff: pd.DataFrame | None = None,
+                   leave_days: pd.DataFrame | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """The two sheets of the report. They count clock-ins (In punches), not days.
 
     punches: the labelled punches of everyone in the report, with a "group" column (client staff when it is
@@ -366,9 +370,16 @@ def clockin_report(punches: pd.DataFrame, employees: pd.DataFrame, client_sites:
 
     Second table: one row per clock-in with its clock-out: when, where, the address, how far from their
     office and the time between the two. Its rows add up to the first table.
+
+    leave_days (leave.leave_days), when a leave file was given: each person's days on approved leave
+    (`leave_days`, a half day 0.5), and each clock-in's leave that day (`leave`). A clock-in on a full day
+    of leave counts as ON_LEAVE, in neither count. With no leave file both are blank.
     """
     ganit_sites = ganit_sites if ganit_sites is not None else pd.DataFrame(columns=["site_id", "site_name"])
     staff = staff if staff is not None else pd.DataFrame(columns=STAFF_COLUMNS)
+    on_leave = {} if leave_days is None else {
+        (emp, day): (kind, kinds) for emp, day, kind, kinds in
+        zip(leave_days["emp_no"], leave_days["date"], leave_days["kind"], leave_days["leave_type"])}
     rules = {group: judged(settings, group) for group in (CLIENT_GROUP, GANIT_GROUP)}
     texts = {CLIENT_GROUP: (AT_OFFICE, OUTSIDE), GANIT_GROUP: (AT_GANIT, OUTSIDE_GANIT)}
     client_names = client_sites.set_index("site_id")["site_name"] if len(client_sites) else pd.Series(dtype=object)
@@ -409,6 +420,8 @@ def clockin_report(punches: pd.DataFrame, employees: pd.DataFrame, client_sites:
     group_of = listed["group"].to_dict()
 
     def counted(row: dict, group: str) -> str:
+        if on_leave.get((row["emp_no"], row["work_date"]), ("",))[0] == leave.FULL:
+            return ON_LEAVE
         if row["emp_no"] in unjudged:
             return CLOCKED_NO_OFFICE
         label = row["label"]
@@ -436,6 +449,13 @@ def clockin_report(punches: pd.DataFrame, employees: pd.DataFrame, client_sites:
     def text(value) -> str:
         return value if isinstance(value, str) else ""
 
+    def leave_text(emp_no, day) -> str:
+        found = on_leave.get((emp_no, day))
+        if found is None:
+            return ""
+        kind, kinds = found
+        return f"{'Full day' if kind == leave.FULL else 'Half day'}: {kinds}"
+
     def number(value):
         return None if value is None or pd.isna(value) else float(value)
 
@@ -459,6 +479,7 @@ def clockin_report(punches: pd.DataFrame, employees: pd.DataFrame, client_sites:
             "ts": first["ts"],
             "in_time": clock_in["ts"].strftime("%H:%M") if clock_in is not None else "",
             "counted": counted(clock_in, group) if clock_in is not None else "No clock-in before this clock-out",
+            "leave": leave_text(first["emp_no"], first["work_date"]),
             "in_where": where(clock_in, group) if clock_in is not None else "",
             "in_address": text(clock_in["address"]) if clock_in is not None else "",
             "distance_km": None if distance is None else round(distance / 1000, 2),
@@ -492,6 +513,8 @@ def clockin_report(punches: pd.DataFrame, employees: pd.DataFrame, client_sites:
     people["hours_outside"] = per_person(away, "hours").where(checked)
     people["unplaced"] = per_person(ins[ins["counted"] == UNPLACED]).astype("Int64")
     people["no_clock_out"] = per_person(ins[ins["out_time"] == ""]).astype("Int64")
+    people["leave_days"] = (people["emp_no"].map(leave.leave_totals(leave_days)).fillna(0.0)
+                            if leave_days is not None else pd.Series(float("nan"), index=people.index))
     order = {CLIENT_GROUP: 0, GANIT_GROUP: 1}
     people = people.sort_values("name", key=_by_name, kind="stable")
     people = people.sort_values("outside", ascending=False, na_position="last", kind="stable")

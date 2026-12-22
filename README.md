@@ -92,6 +92,7 @@ A `settings.yaml` put in that folder overrides the packed settings. The app's sm
 
 ```
 .venv\Scripts\python run.py --clockins "C:\path\Remote clock-ins.xlsx" --details "C:\path\Details.xlsx" --month 2026-11
+.venv\Scripts\python run.py --clockins "C:\path\Remote clock-ins.xlsx" --details "C:\path\Details.xlsx" --leave "C:\path\Employees Leave Requests.xlsx"
 ```
 
 The report is written next to the clock-ins file as `report_2026-11.xlsx` for a whole month, or with its dates, such as `report_2026-12-07_to_2026-12-11.xlsx` for a week.
@@ -111,8 +112,14 @@ The report is written next to the clock-ins file as `report_2026-11.xlsx` for a 
 
 Double-click `run_app.bat`, or run `.venv\Scripts\python server.py`. Your browser opens at http://127.0.0.1:8765/. Keep the black window open while you work; close it to stop the app.
 
-1. Choose the remote clock-ins export and the Details file.
+1. Choose the remote clock-ins export and the Details file, and if you have it the leave requests export (optional).
 2. Press **Show attendance**. If a file is missing, the reason is written under its box. Once the files are read they fold into one line; **Change files** opens them again.
+
+**Leave.** The leave requests export (Keka's *Employees Leave Requests*, headings on row 1 or under title lines) is matched to the clock-ins by *Employee Number*. Only **Approved** requests count; Cancelled, Rejected and Pending ones are ignored. A request covers the weekdays from its *From Date* to its *To Date*, as the export counts them (a request from Friday to Monday is two days).
+
+- A **full day of leave** is purple and is not a working day: it is in neither the days at the office nor the days clocked in, even if the person clocked in that day (the day details still show that clock-in).
+- A **half day** (a request starting in its *SecondHalf* or ending in its *FirstHalf*) with a clock-in is judged like any other day, with a purple foot on its square; a half day with no clock-in is purple. Two half-day requests on the same day make a full day.
+- Without a leave file nothing is marked and nothing changes.
 
 The **Dashboard** shows, for everyone in the clock-ins export, **how many of the days they clocked in were at their office**: the client office for client-deployed employees (those in Details), any Ganit office for everyone else (the Ganit office staff). Ganit staff whose location has no Ganit office (Mumbai) are not judged: their days show only that they clocked in.
 
@@ -120,7 +127,7 @@ The **Dashboard** shows, for everyone in the clock-ins export, **how many of the
 - **By client**: each client with a bar and its days at the client office out of the days clocked in, lowest share first.
 - **By Ganit office**: each Ganit location as the export names it, with its number of employees.
 - Choosing a line in **By client** or **By Ganit office**, or a name in the Client office or Ganit office list, shows only its people in the Employees list. Choosing the same line again shows the whole group again.
-- **Employees**: one row per person, lowest share first: a bar and the days at their office out of the days clocked in (no percentages). The squares are the days the export covers (a week shows five or seven, a month its thirty or so): green at their office, orange outside, grey-blue clocked in with no Ganit office to judge it by (Mumbai), light grey no clock-in (weekends lighter). Mumbai staff's rows read *N days clocked in*. Point at a square for that day's place and times.
+- **Employees**: one row per person, lowest share first: a bar and the days at their office out of the days clocked in (no percentages). The squares are the days the export covers (a week shows five or seven, a month its thirty or so): green at their office, orange outside, grey-blue clocked in with no Ganit office to judge it by (Mumbai), purple on leave, light grey no clock-in (weekends lighter). Mumbai staff's rows read *N days clocked in*. With a leave file, a row also says how many days the person was on leave. Point at a square for that day's place and times.
 - Open a row (the name) for every day the person clocked in: the date, the first clock-in, the last clock-out, where they were, and how far that was from the client office. A clock-out after midnight and before 04:00 closes the day before.
 - **Show** above the list picks who is in it: *All employees*, *Client office employees*, *Ganit Bangalore and Gurugram* (Ganit Office Bengaluru and Ganit Delhi NCR, the Gurugram office's staff) or *Others: Chennai and Mumbai* (every other Ganit location). Which locations are which is set in `config/settings.yaml` (`ganit_staff`).
 - Choosing one of the last three adds a second list next to it: **Client** (*All clients*, then each client) or **Ganit office** (*All*, then each Ganit location of that choice as the export names it). Choosing a line in By client or By Ganit office sets both lists to it.
@@ -185,8 +192,8 @@ The report has two sheets and nothing else.
 
 | Sheet | One row per | Columns |
 |---|---|---|
-| **Summary** | employee: client staff in Details, then the Ganit office staff | Employee name, Works at, Client or Ganit office, Total clock-ins, Clock-ins at their office, Clock-ins outside their office, Clock-ins with no clock-out |
-| **Clock-in details** | clock-in | Employee number, Employee name, Works at, Client or Ganit office, Date, Day, Clock-in, Clock-in counted as, Clocked in at, Clock-in address, Distance from their office (km), Office measured from, Clock-in latitude and longitude, Clock-out, Clocked out at, Clock-out address, Hours (clock-in to clock-out) |
+| **Summary** | employee: client staff in Details, then the Ganit office staff | Employee name, Works at, Client or Ganit office, Total clock-ins, Clock-ins at their office, Clock-ins outside their office, Clock-ins with no clock-out, Days on leave (with a leave file) |
+| **Clock-in details** | clock-in | Employee number, Employee name, Works at, Client or Ganit office, Date, Day, Clock-in, Clock-in counted as, Leave that day (with a leave file), Clocked in at, Clock-in address, Distance from their office (km), Office measured from, Clock-in latitude and longitude, Clock-out, Clocked out at, Clock-out address, Hours (clock-in to clock-out) |
 
 *Their office* is the client's offices for client staff (*Works at* Client office), and any Ganit office for the Ganit office staff (*Works at* Ganit office: everyone in the export who is not a client-deployed employee in Details; *Client or Ganit office* is their Location in the export, such as Ganit Office Bengaluru).
 
@@ -199,6 +206,7 @@ The report has two sheets and nothing else.
 - **Summary** lists the client staff first, then the Ganit office staff, each with the most outside clock-ins first. Someone in Details with no clock-ins in the export has zeros.
 - The counts are blank, and the client reads *(no confirmed office)*, when the client has no verified office to measure from; for the Ganit office staff, *(no confirmed Ganit office)* when no Ganit office is verified.
 - Staff whose Location has no Ganit office (*Ganit Office Mumbai*, from `ganit_staff.no_office`) are listed, not judged: *Client or Ganit office* reads *Ganit Office Mumbai (no Ganit office)*, their at and outside counts are blank, and each clock-in reads *Clocked in (no Ganit office)* with no distance and no colour. Their total clock-ins, clock-outs and hours are as usual.
+- With a leave file: *Days on leave* is each person's approved leave in the period (a half day is 0.5), and *Leave that day* names a clock-in's leave (*Full day: Privilege (Paid) Leave*, *Half day: ...*). A clock-in on a full day of leave reads *On leave that day* and is in neither count, only in the total. Without a leave file these columns are left out.
 - Two people with the same name get their employee number after the name.
 - The distance is measured to the nearest verified office of the employee's client, or for the Ganit office staff to the nearest verified Ganit office, named in *Office measured from*. Hours are shown as h:mm and add up in Excel.
 
@@ -250,7 +258,7 @@ All numbers above are in `config/settings.yaml`. Changing a setting needs no cod
 
 1. Export the week's or the month's remote clock-ins from the HRMS. The file can go in as it is.
 2. Update Details for anyone who joined, left or changed client.
-3. Run `run.py`, or double-click `run_app.bat` (or the packaged app) and choose the two files.
+3. Run `run.py`, or double-click `run_app.bat` (or the packaged app) and choose the two files, plus the leave requests export if you have it.
 4. Read the list on the page, or the **Summary** sheet of the report. Fix Details or the office tables where needed and run again.
 5. Share the report. To check the tool itself, run `run.py --all-sheets` and go through **Exceptions** and **Proposed anchor updates**.
 
@@ -286,6 +294,7 @@ master/                   office tables and project aliases, plus archive/
 geofence/io.py            load, check columns, clean; read and write master tables
 geofence/geo.py           haversine distance, choosing the office a punch is judged against
 geofence/classify.py      punch labels, day status, summary, clock-in counts for the report
+geofence/leave.py         the days on approved leave, from the leave requests export
 geofence/anchors.py       site health, anchor calibration, finding offices
 geofence/checks.py        exception checks
 geofence/pipeline.py      the whole run, shared by run.py and server.py

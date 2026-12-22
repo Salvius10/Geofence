@@ -10,7 +10,7 @@ from pathlib import Path
 import pandas as pd
 
 from . import (CLIENT_OFFICE, GANIT_OFFICE, LABELS, REMOTE, REVIEW, SITE_UNKNOWN, GeofenceError, anchors, checks,
-               classify, io)
+               classify, io, leave)
 from .settings import Settings, describe, parse_hhmm
 
 
@@ -50,6 +50,9 @@ class Prepared:
     details_info: dict
     clockins_name: str
     details_name: str
+    leave_days: pd.DataFrame | None = None   # the days on approved leave in the period (leave.leave_days); None: no file
+    leave_stats: dict = field(default_factory=dict)
+    leave_name: str = ""
 
 
 @dataclass
@@ -80,6 +83,8 @@ class Result:
     staff_summary: pd.DataFrame = field(default_factory=pd.DataFrame)    # the columns of summary
     staff_daily: pd.DataFrame = field(default_factory=pd.DataFrame)      # the columns of daily
     staff_punches: pd.DataFrame = field(default_factory=pd.DataFrame)
+    # The days on approved leave in the period (emp_no, date, kind, leave_type); None when no leave file was given
+    leave_days: pd.DataFrame | None = None
 
     @property
     def label(self) -> str:
@@ -101,7 +106,8 @@ def _source_name(source, given: str | None) -> str:
 
 
 def prepare(clockins, details, master_dir: str | Path, settings: Settings, month: str | None = None,
-            clockins_name: str | None = None, details_name: str | None = None) -> Prepared:
+            clockins_name: str | None = None, details_name: str | None = None,
+            leave_file=None, leave_name: str | None = None) -> Prepared:
     """Load everything and keep the punches of the period looked at.
 
     The period is the dates the export covers: those its title line names
@@ -111,7 +117,8 @@ def prepare(clockins, details, master_dir: str | Path, settings: Settings, month
     calendar month at a time: `month` ("YYYY-MM"), or the month with the most
     punches. `month` also narrows a short export to that month.
 
-    clockins / details: a path or an open file.
+    clockins / details: a path or an open file. leave_file: the leave requests export, or None; its
+    approved leave on the period's weekdays becomes leave_days.
     """
     master_dir = Path(master_dir)
     aliases = io.load_aliases(master_dir / io.MASTER_FILES["project_aliases"])
@@ -119,6 +126,7 @@ def prepare(clockins, details, master_dir: str | Path, settings: Settings, month
     ganit_sites = io.load_sites(master_dir / io.MASTER_FILES["ganit_sites"], "ganit")
     punches, stats = io.load_clockins(clockins)
     employees, details_info = io.load_details(details, aliases, settings)
+    requests, leave_stats = io.load_leave(leave_file) if leave_file is not None else (None, {})
 
     # A punch before day_start belongs to the previous working day.
     day_start = parse_hhmm(settings.day_start, "day_start")
@@ -168,6 +176,9 @@ def prepare(clockins, details, master_dir: str | Path, settings: Settings, month
         punches=punches, employees=employees, client_sites=client_sites, ganit_sites=ganit_sites,
         stats=stats, details_info=details_info,
         clockins_name=_source_name(clockins, clockins_name), details_name=_source_name(details, details_name),
+        leave_days=None if requests is None else leave.leave_days(requests, start, end),
+        leave_stats=leave_stats,
+        leave_name=_source_name(leave_file, leave_name) if leave_file is not None else "",
     )
 
 
@@ -212,7 +223,7 @@ def evaluate(prep: Prepared, settings: Settings, include_candidates: bool = Fals
     everyone = pd.concat([labelled.assign(group=classify.CLIENT_GROUP),
                           staff_labelled.assign(group=classify.GANIT_GROUP)], ignore_index=True)
     clockins, clockin_details = classify.clockin_report(everyone, prep.employees, client_sites, settings,
-                                                        ganit_sites, staff)
+                                                        ganit_sites, staff, prep.leave_days)
     health = anchors.site_health(prep.punches, prep.employees, prep.client_sites, prep.ganit_sites,
                                  settings, statuses)
     proposed = anchors.proposed_updates(health, settings)
@@ -229,6 +240,7 @@ def evaluate(prep: Prepared, settings: Settings, include_candidates: bool = Fals
         offices_used=len(client_sites), months=prep.stats["months"],
         client_offices=client_sites, ganit_offices=ganit_sites,
         staff_summary=staff_summary, staff_daily=staff_daily, staff_punches=staff_labelled,
+        leave_days=prep.leave_days,
     )
     result.run_info = _run_info(prep, settings, result, statuses, len(ganit_sites))
     return result
@@ -236,8 +248,9 @@ def evaluate(prep: Prepared, settings: Settings, include_candidates: bool = Fals
 
 def run(clockins, details, master_dir: str | Path, settings: Settings, month: str | None = None,
         include_candidates: bool = False, clockins_name: str | None = None,
-        details_name: str | None = None) -> Result:
-    prep = prepare(clockins, details, master_dir, settings, month, clockins_name, details_name)
+        details_name: str | None = None, leave_file=None, leave_name: str | None = None) -> Result:
+    prep = prepare(clockins, details, master_dir, settings, month, clockins_name, details_name,
+                   leave_file, leave_name)
     return evaluate(prep, settings, include_candidates)
 
 
@@ -304,6 +317,14 @@ def _run_info(prep: Prepared, settings: Settings, result: Result, statuses: tupl
         ("Their punches", len(result.staff_punches)),
         ("Their employee-days", len(result.staff_daily)),
     ]
+    if prep.leave_days is not None:
+        statuses = ", ".join(f"{name} {n}" for name, n in prep.leave_stats["statuses"].items())
+        rows += [
+            ("Leave file", prep.leave_name),
+            ("Leave requests in the file", f"{prep.leave_stats['requests']} ({statuses}); only Approved counts"),
+            ("Weekdays on approved leave in the period", len(prep.leave_days)),
+            ("Of them half days", int((prep.leave_days["kind"] == leave.HALF).sum())),
+        ]
     if stats["unreadable_coordinates"]:
         rows.append(("Punches with unreadable coordinates", stats["unreadable_coordinates"]))
     if info["other_categories"]:

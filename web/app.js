@@ -132,7 +132,7 @@
   // ----------------------------------------------------------------- a check
 
   function chosenFiles() {
-    return { clockins: $('#file-clockins').files[0], details: $('#file-details').files[0] };
+    return { clockins: $('#file-clockins').files[0], details: $('#file-details').files[0], leave: $('#file-leave').files[0] };
   }
 
   /* Each missing file gets its reason under its own field. Returns the fields that failed. */
@@ -160,10 +160,11 @@
       failed[0].focus();
       return;
     }
-    const { clockins, details } = chosenFiles();
+    const { clockins, details, leave } = chosenFiles();
     const form = new FormData();
     form.append('clockins', clockins);
     form.append('details', details);
+    if (leave) form.append('leave', leave);           // optional: the leave requests export
     form.append('month', month);
     form.append('preview', preview ? '1' : '0');
     state.busy = true;
@@ -214,8 +215,13 @@
   const keySection = (key) => key.slice(0, key.indexOf(':'));
   const keyName = (key) => key.slice(key.indexOf(':') + 1);
 
-  /* A day as it is shown: for staff with no Ganit office (Mumbai) a day is only clocked in, never at or outside. */
+  /* A day as it is shown: for staff with no Ganit office (Mumbai) a day is only clocked in, never at or outside.
+     A day on leave is "leave": a full day, or a half day with no clock-in (a half day with one is judged as usual). */
   const dayState = (day, person) => (person.no_office && day.state === 'unchecked' ? 'clocked' : day.state);
+  const halfLeave = (day) => Boolean(day) && day.leave === 'half';
+  const leaveWord = (day) => `${halfLeave(day) ? 'Half-day leave' : 'On leave'}${day.leave_type ? `: ${day.leave_type}` : ''}`;
+  /* 2, 2.5: days on leave as the leave export counts them */
+  const leaveDays = (n) => `${n} ${n === 1 ? 'day' : 'days'} on leave`;
 
   /* What a day's colour means for this person. */
   function stateWord(state, person) {
@@ -225,6 +231,7 @@
       out: ganit ? 'Outside the Ganit offices' : 'Outside the client office',
       unchecked: 'Not checked',
       clocked: 'Clocked in',
+      leave: 'On leave',
       none: 'No clock-in',
     }[state];
   }
@@ -277,6 +284,10 @@
     if (result) {
       const confirm = () => h('a', { class: 'btn btn--secondary', href: '#offices' }, 'Confirm offices', arrow());
       const unchecked = result.people.filter((person) => !person.checked && !person.no_office);
+      if (result.leave && !result.people.some((person) => person.leave > 0)) {
+        nodes.push(notice('caution', 'No leave shown.',
+          `${result.leave.name || 'The leave file'} has no approved leave on ${result.period.label} for anyone in the clock-ins export. Check that it covers the same dates.`));
+      }
       if (result.preview) {
         nodes.push(notice('caution', 'Unconfirmed offices are included.', 'Do not share this as attendance.', confirm()));
       } else if (unchecked.length) {
@@ -317,8 +328,9 @@
     $('#check-form').hidden = folded;
     $('#files-line').hidden = !folded;
     if (folded) {
-      const { clockins, details } = chosenFiles();
-      $('#files-names').textContent = clockins && details ? `${clockins.name} and ${details.name}` : '';
+      const { clockins, details, leave } = chosenFiles();
+      $('#files-names').textContent = clockins && details
+        ? (leave ? `${clockins.name}, ${details.name} and ${leave.name}` : `${clockins.name} and ${details.name}`) : '';
     }
     drawNotices();
     const box = $('#dashboard');
@@ -552,11 +564,13 @@
     const months = periodMonths(days);
     const hasUnchecked = all.some((person) => !person.no_office && person.unchecked > 0);
     const hasClocked = all.some((person) => person.no_office && person.days > 0);
+    const hasLeave = all.some((person) => person.leave > 0);
     const legend = h('div', { class: 'legend', 'aria-hidden': 'true' },
       h('span', {}, h('i', { class: 'is-in' }), `${atWord()} (within ${distance(state.result.radius_m)})`),
       h('span', {}, h('i', { class: 'is-out' }), 'Outside'),
       hasUnchecked && h('span', {}, h('i', { class: 'is-unchecked' }), 'Not checked'),
       hasClocked && h('span', {}, h('i', { class: 'is-clocked' }), 'Clocked in (no Ganit office)'),
+      hasLeave && h('span', {}, h('i', { class: 'is-leave' }), 'On leave'),
       h('span', {}, h('i', { class: 'is-none' }), 'No clock-in'));
 
     $('#people-head').replaceChildren(h('h2', { id: 'people-title' }, 'Employees',
@@ -628,7 +642,8 @@
       const found = byDate.get(day.iso);
       const key = `${person.number}|${day.iso}`;
       cells.set(key, { person, iso: day.iso, day: found });
-      strip.append(h('span', { class: `cell${found ? ` is-${dayState(found, person)}` : ''}`, 'data-key': key,
+      const half = halfLeave(found) && found.state !== 'leave' ? ' has-half-leave' : '';
+      strip.append(h('span', { class: `cell${found ? ` is-${dayState(found, person)}${half}` : ''}`, 'data-key': key,
         'data-weekend': !found && day.weekend ? 'true' : null }));
     }
 
@@ -647,6 +662,11 @@
   }
 
   function rateView(person) {
+    const view = rateFigure(person);
+    return person.leave ? h('div', { class: 'rate-cell' }, view, h('span', { class: 'sub sub--leave', text: leaveDays(person.leave) })) : view;
+  }
+
+  function rateFigure(person) {
     if (!person.days) return h('span', { class: 'sub', text: 'No clock-ins' });
     // no Ganit office to be at (Mumbai): only the days they clocked in
     if (person.no_office) return h('span', { class: 'rate__days', text: plural(person.days, 'day clocked in', 'days clocked in') });
@@ -659,6 +679,15 @@
 
   /* Where a day was spent. A person's office is the client office, or for Ganit office staff any Ganit office. */
   function place(day, person) {
+    if (day.state === 'leave') {
+      // a clock-in on a day of leave is still shown, but the day is in no count
+      return [leaveWord(day), day.in && h('span', { class: 'aside', text: `Clocked in too${day.address ? `: ${day.address}` : ''}` })];
+    }
+    const lines = judgedPlace(day, person);
+    return day.leave ? [...lines, h('span', { class: 'aside', text: leaveWord(day) })] : lines;
+  }
+
+  function judgedPlace(day, person) {
     const ganit = isGanit(person);
     const atOffice = ganit ? 'At a Ganit office' : 'At the client office';
     if (day.state === 'in') {
@@ -676,14 +705,15 @@
 
   function daysTable(person) {
     if (!person.day_list.length) return h('p', { text: 'No clock-ins in this export.' });
+    const half = (day) => (halfLeave(day) && day.state !== 'leave' ? ' has-half-leave' : '');
     // with no Ganit office there is nothing to measure from, so no distance column
     const from = person.no_office ? null : isGanit(person) ? 'From the nearest Ganit office' : 'From the client office';
     return h('table', { class: 'days' },
       h('thead', {}, h('tr', {}, ['Date', 'Clock-in', 'Clock-out', 'Where', from].filter(Boolean)
         .map((title) => h('th', { scope: 'col', text: title })))),
       h('tbody', {}, person.day_list.map((day) => h('tr', {},
-        h('td', { class: 'tight' }, h('span', { class: `swatch cell is-${dayState(day, person)}`, 'aria-hidden': 'true' }), dayTitle(day.date),
-          h('span', { class: 'visually-hidden', text: `, ${stateWord(dayState(day, person), person)}` })),
+        h('td', { class: 'tight' }, h('span', { class: `swatch cell is-${dayState(day, person)}${half(day)}`, 'aria-hidden': 'true' }), dayTitle(day.date),
+          h('span', { class: 'visually-hidden', text: `, ${day.state === 'leave' ? leaveWord(day) : stateWord(dayState(day, person), person)}` })),
         h('td', { class: 'tight', text: day.in || '–' }),
         h('td', { class: 'tight', text: day.out || '–' }),
         h('td', { class: 'where' }, place(day, person)),
@@ -698,7 +728,9 @@
     const { day, iso, person } = found;
     const ganit = isGanit(person);
     const tip = $('#tip');
-    const lines = [h('strong', { text: stateWord(day ? dayState(day, person) : 'none', person) }), h('span', { text: dayTitle(iso) })];
+    const lines = [h('strong', { text: day && day.state === 'leave' ? leaveWord(day) : stateWord(day ? dayState(day, person) : 'none', person) }),
+      h('span', { text: dayTitle(iso) })];
+    if (day && day.state !== 'leave' && day.leave) lines.push(h('span', { text: leaveWord(day) }));
     if (day) {
       const times = [day.in && `In ${day.in}`, day.out && `Out ${day.out}`].filter(Boolean).join(' · ');
       if (times) lines.push(h('span', { text: times }));

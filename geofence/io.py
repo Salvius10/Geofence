@@ -48,6 +48,14 @@ DETAILS_COLUMNS = {
     "Category": "category",
 }
 DETAILS_OPTIONAL = {"DOJ": "doj"}
+# The leave requests export (Keka "Employees Leave Requests"). Only approved requests count as leave.
+LEAVE_COLUMNS = {"Employee Number": "emp_no", "From Date": "from_date", "To Date": "to_date", "Status": "status"}
+LEAVE_OPTIONAL = {"Employee Name": "name", "Leave Types": "leave_type",
+                  "From Session": "from_session", "To Session": "to_session"}
+LEAVE_APPROVED = "approved"
+# A date cell: a real Excel date (read as "2026-12-11 00:00:00") or a date typed as text.
+_LEAVE_DATE_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%d-%b-%Y", "%d-%b-%Y %H:%M:%S", "%d %b %Y", "%d-%B-%Y",
+                       "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y")
 
 SITE_COLUMNS = [
     "site_id", "client", "site_name", "address", "lat", "lon", "radius_m",
@@ -301,6 +309,50 @@ def load_details(source, aliases: dict[str, str], settings: Settings,
 
     info = {"employees": len(df), "other_categories": other, "duplicates": duplicates}
     return df[["emp_no", "name", "city", "project", "client", "client_key", "doj"]], info
+
+
+# -------------------------------------------------------------- leave requests
+
+def _leave_dates(values: pd.Series) -> pd.Series:
+    found = pd.Series(pd.NaT, index=values.index, dtype="datetime64[ns]")
+    for fmt in _LEAVE_DATE_FORMATS:
+        found = found.fillna(pd.to_datetime(values, format=fmt, errors="coerce"))
+    return found.dt.normalize()
+
+
+def load_leave(source, label: str = "Leave requests") -> tuple[pd.DataFrame, dict]:
+    """The approved leave requests: emp_no, name, leave_type, from_date, from_session, to_date, to_session.
+
+    Requests that are Cancelled, Rejected or still Pending are left out; stats counts every status.
+    A request with no To Date is one day long.
+    """
+    table, _ = read_table(source, label, list(LEAVE_COLUMNS))
+    df = _pick_columns(table, LEAVE_COLUMNS, label, LEAVE_OPTIONAL)
+    for col in df.columns:
+        df[col] = clean_text(df[col])
+    # Blank rows and the "Generated on ..." footer have no Employee Number or no From Date.
+    df = df[df["emp_no"].notna() & df["from_date"].notna()].copy()
+    if df.empty:
+        raise GeofenceError(f"{label}: no leave requests found (no row has both an Employee Number and a From Date).")
+    df["emp_no"] = df["emp_no"].str.upper()
+    df["to_date"] = df["to_date"].fillna(df["from_date"])
+    for col in ("from_date", "to_date"):
+        dates = _leave_dates(df[col])
+        if dates.isna().any():
+            examples = ", ".join(repr(v) for v in df.loc[dates.isna(), col].head(3))
+            heading = "From Date" if col == "from_date" else "To Date"
+            raise GeofenceError(f"{label}: {int(dates.isna().sum())} {heading} value(s) are not dates, "
+                                f"for example {examples}.")
+        df[col] = dates
+    backwards = df["to_date"] < df["from_date"]
+    if backwards.any():
+        raise GeofenceError(f"{label}: {int(backwards.sum())} request(s) end before they start "
+                            f"(To Date before From Date), for employee {df.loc[backwards, 'emp_no'].iloc[0]}.")
+    statuses = df["status"].fillna("(blank)").value_counts().to_dict()
+    approved = df[df["status"].map(lambda v: pd.notna(v) and norm_key(v) == LEAVE_APPROVED)]
+    stats = {"requests": len(df), "statuses": {str(k): int(v) for k, v in statuses.items()}, "approved": len(approved)}
+    columns = ["emp_no", "name", "leave_type", "from_date", "from_session", "to_date", "to_session"]
+    return approved[columns].reset_index(drop=True), stats
 
 
 # --------------------------------------------------------------- master tables

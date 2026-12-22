@@ -28,12 +28,13 @@ LAYOUT: dict[str, tuple[str, list[tuple[str, str]]]] = {
         ("clockins", "Total clock-ins"),
         ("inside", "Clock-ins at their office"), ("outside", "Clock-ins outside their office"),
         ("no_clock_out", "Clock-ins with no clock-out"),
+        ("leave_days", "Days on leave"),
     ]),
     "clockin_details": ("Clock-in details", [
         ("emp_no", "Employee number"), ("name", "Employee name"), ("works_at", "Works at"),
         ("client_office", "Client or Ganit office"),
         ("date", "Date"), ("weekday", "Day"), ("in_time", "Clock-in"), ("counted", "Clock-in counted as"),
-        ("in_where", "Clocked in at"), ("in_address", "Clock-in address"),
+        ("leave", "Leave that day"), ("in_where", "Clocked in at"), ("in_address", "Clock-in address"),
         ("distance_km", "Distance from their office (km)"), ("office", "Office measured from"),
         ("lat", "Clock-in latitude"), ("lon", "Clock-in longitude"),
         ("out_time", "Clock-out"), ("out_where", "Clocked out at"), ("out_address", "Clock-out address"),
@@ -133,18 +134,21 @@ _HEADER_FONT = Font(bold=True, color="FFFFFF")
 _WRAPPED = {"note", "detail", "calibration", "address", "value", "place", "in_address", "out_address"}
 # The clock-in rows are coloured by what they count as, in light tints of the page's colours.
 COUNTED_FILL = {classify.AT_OFFICE: "D5EDE2", classify.AT_GANIT: "D5EDE2",
-                classify.OUTSIDE: "FDE6D6", classify.OUTSIDE_GANIT: "FDE6D6"}
+                classify.OUTSIDE: "FDE6D6", classify.OUTSIDE_GANIT: "FDE6D6", classify.ON_LEAVE: "ECDDF6"}
+# Columns that only mean something when a leave file was given: left out of the report otherwise.
+LEAVE_COLUMNS = {"leave_days", "leave"}
 _MAX_WIDTH = 70
 
 
-def display_frame(key: str, frame: pd.DataFrame) -> pd.DataFrame:
-    """The columns of one sheet, in report order, with report headers."""
-    columns = LAYOUT[key][1]
+def display_frame(key: str, frame: pd.DataFrame, leave_given: bool = True) -> pd.DataFrame:
+    """The columns of one sheet, in report order, with report headers. Without a leave file the leave
+    columns are left out."""
+    columns = [(c, name) for c, name in LAYOUT[key][1] if leave_given or c not in LEAVE_COLUMNS]
     return frame[[c for c, _ in columns]].rename(columns=dict(columns))
 
 
 def _style(ws, key: str, frame: pd.DataFrame) -> None:
-    columns = LAYOUT[key][1]
+    columns = [(col, header) for col, header in LAYOUT[key][1] if header in frame.columns]   # the columns written
     last_row = len(frame) + 1
     ws.freeze_panes = "A2" if key == "run_info" else "B2" if key == "clockins" else "C2"
     ws.row_dimensions[1].height = 30
@@ -228,7 +232,7 @@ def write_report(result: Result, target, all_sheets: bool = False) -> None:
                 sheet, data = LAYOUT[key][0], getattr(result, key)
                 if data is None:
                     continue  # an optional sheet that was not asked for
-                frame = display_frame(key, data)
+                frame = display_frame(key, data, result.leave_days is not None)
                 frame.to_excel(writer, sheet_name=sheet, index=False)
                 ws = writer.sheets[sheet]
                 _style(ws, key, frame)
