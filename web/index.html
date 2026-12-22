@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en" data-radius="soft" data-buttons="arrow">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Client-office attendance</title>
+<meta name="description" content="How many of the days they clocked in each client-deployed employee spent at the client office.">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#232323" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<!-- The look was dealt with tasteskill 2.5.1 for the kind "software": palette white-mint-tiles, type familjen,
+     radius soft, buttons arrow, mark ring. This is a tool page, so it has no hero, photographs, moments or footer.
+     The chart colours were checked with the dataviz skill's palette validator, in light and in dark. -->
+
+<header class="nav">
+  <div class="wrap nav__bar">
+    <a class="skip-link" href="#top">Skip to content</a>
+    <a class="nav__logo" href="#attendance">
+      <svg class="mark" viewBox="0 0 24 24" aria-hidden="true">
+        <circle class="mark__ring" cx="12" cy="12" r="10"/><circle class="mark__dot" cx="12" cy="12" r="4.5"/>
+      </svg>
+      <span class="nav__name">Client-office attendance</span>
+    </a>
+    <nav class="nav__links" aria-label="Pages">
+      <a class="nav__link" href="#attendance" data-view="attendance">Dashboard</a>
+      <a class="nav__link" href="#offices" data-view="offices">Offices</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top" class="wrap" tabindex="-1">
+  <!-- Shown until app.js starts. It stays when this file is opened directly instead of through the app. -->
+  <div id="boot" class="notice notice--error" role="alert">
+    <p class="notice__text"><strong>The app is not running.</strong>
+    This page only works when the app opens it. Close this tab and double-click run_app.bat.</p>
+  </div>
+
+  <section id="attendance" hidden>
+    <!-- the title and the files on the left, the two figures on the right once there is a result -->
+    <div class="page-head">
+      <div class="page-head__title">
+        <h1 id="title">Attendance</h1>
+
+        <!-- once the files are read, they fold into this line -->
+        <p class="files-line" id="files-line" hidden>
+          <span class="muted" id="files-names"></span>
+          <button type="button" class="btn btn--secondary" id="change-files">Change files</button>
+        </p>
+      </div>
+      <div id="kpis" class="kpis" hidden></div>
+    </div>
+
+    <form id="check-form" class="files" novalidate>
+      <div class="field">
+        <label for="file-clockins">Remote clock-ins export</label>
+        <input type="file" id="file-clockins" accept=".xlsx" aria-describedby="error-clockins">
+        <p class="field__error" id="error-clockins" hidden></p>
+      </div>
+      <div class="field">
+        <label for="file-details">Details</label>
+        <input type="file" id="file-details" accept=".xlsx" aria-describedby="error-details">
+        <p class="field__error" id="error-details" hidden></p>
+      </div>
+      <button type="submit" id="check-button" class="btn btn--primary">
+        <span data-label>Show attendance</span>
+        <svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg>
+      </button>
+      <p class="form__status" id="check-status" role="status"></p>
+    </form>
+
+    <div id="notices"></div>
+    <div id="dashboard"></div>
+  </section>
+
+  <section id="offices" hidden></section>
+</main>
+
+<!-- one tooltip for the day squares, filled in by app.js -->
+<div id="tip" class="tip" hidden></div>
+
+<!-- the arrow app.js puts on an action that leads somewhere, and the cross that removes an office -->
+<template id="arrow"><svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></template>
+<template id="cross"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M2 2l10 10M12 2 2 12"/></svg></template>
+
+</body>
+</html>

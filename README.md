@@ -1,0 +1,244 @@
+# Client-office geofence attendance
+
+Gives every remote clock-in from a client-deployed employee exactly one label, from how far the punch was from that client's offices. Runs on this computer only: no internet, no APIs, no cloud.
+
+| Label | Rule |
+|---|---|
+| **Client office** | Within the radius (500 m) of any office of that employee's client |
+| **Ganit office** | Within the radius of a Ganit office |
+| **Review** | Up to 500 m beyond the radius of the nearest client office |
+| **Remote** | Everything else |
+| **Site unknown** | The client has no verified office yet |
+| **No location** | The punch has no latitude/longitude |
+
+Precedence is Client office, then Ganit office, then Review, then Remote.
+
+## Before the first real run
+
+A new row in `master/client_sites.xlsx` or `master/ganit_sites.xlsx` starts as `candidate`. **Only `verified` offices are used**: a client with no verified office gets *Site unknown* for every punch.
+
+To verify an office:
+
+1. Check it on a map. Paste its `lat, lon` into Google Maps, or right-click the real building and copy its coordinates.
+2. Set `status` to `verified`, and fill in `verified_by` and `verified_on`. On the app's **Offices** page this is the *Confirmed* choice, and the date is filled in for you.
+
+The client offices were confirmed on 11 Dec 2026: 13 rows are `verified`. Still open (see each row's `notes`):
+
+- `PFL-01`, `NIVA-01`, `AVANSE-01` and `JANA-01` keep the position of the November 2026 clock-ins, because the pin in the office list was 0.5 to 1.9 km from the building those clock-ins name.
+- `PFL-02`, `WIPRO-02`, `AVADA-02`, `AVADA-03` and `KISSHT-01` had no clock-ins nearby, so their pins are not checked against clock-ins. Check them on a map.
+- `HDFC-02` (Vashi), `AVANSE-02` (J B Nagar) and `WIPRO-01` (Koramangala) are places where employees clock in that are not in the office list. They stay `candidate`. Verify one only if the client has an office there, or set it to `retired` to keep it but never use it.
+- `AVADA-01` (Gurugram) has no address yet.
+- The four Ganit offices are still `candidate`, and `GANIT-MUM` has no coordinates.
+
+To see what the candidate offices would give before verifying them, run with `--preview`, or press **Use unconfirmed offices** in the app. A preview report is named `..._PREVIEW.xlsx`, has red sheet tabs, and must not be shared as attendance.
+
+## Setup (once)
+
+Needs Python 3.11 and internet for the install only.
+
+```
+py -3.11 -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+```
+
+## Run a month
+
+**Command line**
+
+```
+.venv\Scripts\python run.py --clockins "C:\path\Remote clock-ins.xlsx" --details "C:\path\Details.xlsx" --month 2026-11
+```
+
+The report is written next to the clock-ins file as `report_2026-11.xlsx`.
+
+| Option | What it does |
+|---|---|
+| `--month YYYY-MM` | Month to report. Default: the month with the most punches in the export |
+| `--out FOLDER` | Where to write the report. Default: the folder of the clock-ins file |
+| `--preview` | Also use `candidate` offices |
+| `--radius-m 300` | Override the default radius for this run |
+| `--all-sheets` | Also write the working sheets after the two report sheets (see *The report*) |
+| `--compare-radii 300,500,750` | Add a *Radius check* sheet: day statuses at each radius and how many days change |
+| `--validation-sample 50` | Add a *Validation sample* sheet: random punches to label by hand on a map. The tool's own label is in hidden columns until you are done, and the sheet shows the agreement |
+| `--master FOLDER`, `--config FILE` | Use office tables or settings from somewhere else |
+
+**App (web pages on this computer)**
+
+Double-click `run_app.bat`, or run `.venv\Scripts\python server.py`. Your browser opens at http://127.0.0.1:8765/. Keep the black window open while you work; close it to stop the app.
+
+1. Choose the remote clock-ins export and the Details file.
+2. Press **Show attendance**. If a file is missing, the reason is written under its box. Once the files are read they fold into one line; **Change files** opens them again.
+
+The **Dashboard** shows, for every client-deployed employee, **how many of the days they clocked in were at the client office**.
+
+- Two figures beside the heading: the employees, and the client offices. The client offices figure opens a list of the clients, each with its confirmed offices and its number of employees. Choosing one shows only that client.
+- **By client**: each client's share of days at the client office, lowest first. Choosing a client shows only its people; choosing it again shows everyone.
+- **Employees**: one row per person, lowest share first. *At the client office* is the share, and the days at the client office out of the days clocked in. The squares are the days of the month: green at the client office, orange outside, grey no clock-in (weekends lighter). Point at a square for that day's place and times.
+- Open a row (the name) for every day the person clocked in: the date, the first clock-in, the last clock-out, where they were, and how far that was from the client office. A clock-out after midnight and before 04:00 closes the day before.
+- The filters above the figures (client, find an employee) apply to everything below them. The column headings sort the list.
+- A day counts as at the client office when the first clock-in is within 500 m (the radius) of one of the client's confirmed offices. Days at a Ganit office and in the Review band count as outside.
+- **Download Excel report** gives the two-sheet report described below: clock-ins per employee, and every clock-in in detail.
+
+If the program's files change while the app is running, the next check says so. Start `run_app.bat` again: when an older copy of the app is still running, it stops that copy and starts the current one in its place, so the browser always gets the latest version. (`python server.py` on its own leaves a running copy alone; add `--replace-older` for the same behaviour.)
+
+People whose client has no confirmed office cannot be checked. The page says how many, and offers **Confirm offices** or **Use unconfirmed offices** (the same as `--preview`).
+
+The **Offices** page lists the client offices and the Ganit offices, one line each: client, office name, position, radius and status (*Not confirmed*, *Confirmed* or *Not used*; `candidate`, `verified` and `retired` in the Excel file).
+
+- **Add a client office** adds a line. The client box suggests the clients already known; if no one in the loaded Details works for the client you typed, it says so, because such an office is never used.
+- The position takes `latitude, longitude` as Google Maps copies it, or a Google Maps link to the place.
+- Leave the radius blank for the default (500 m), or give this office its own.
+- The cross removes an office. The version being replaced is kept in `master/archive`.
+- **Save offices** writes the tables. Going back to the Dashboard with changes not saved yet saves them first, and the dashboard is checked again with the same files, so a confirmed office shows in the figures at once. A line that cannot be saved keeps you on the page with its reason under the box it is about, and nothing is written.
+- If the office tables are changed in Excel while the app is open, coming back to the browser checks the dashboard again.
+- `project_aliases.xlsx` is edited in Excel.
+
+If the export covers more than one month, a month list appears next to the filters. Otherwise the month with the most punches is used.
+
+The pages are plain files in `web/` (`index.html`, `app.css`, `app.js`, `favicon.svg`) and follow the light or dark setting of the computer. They load nothing from the internet, so the text is set in the Windows font. They need `server.py` running to read the Excel files, so opening `index.html` directly from the folder shows a note and nothing else.
+
+| Option | What it does |
+|---|---|
+| `--port 9000` | Use another port. Default 8765 |
+| `--no-browser` | Do not open the browser |
+| `--master FOLDER`, `--config FILE` | Use office tables or settings from somewhere else |
+
+Uploaded files are read in memory for that one check. The app keeps nothing and writes nothing except the office tables when you save them.
+
+## Inputs
+
+| File | Columns used |
+|---|---|
+| HRMS remote clock-ins export (.xlsx) | Employee Number, Employee Name, Location, Time Stamp, Punch Status, Latitude, Longitude, Address |
+| Details (.xlsx) | Employee Number, Full Name, Current Location, Project Name, Category (and DOJ if present) |
+
+If one of these columns is missing, or a time stamp is not `DD-Mon-YYYY HH:MM:SS`, the run stops and says why. Nothing is labelled from a file it does not understand.
+
+Cleaning: names and cities are trimmed (stray newlines included), text coordinates become numbers, blank rows and the export footer are dropped, and identical punches (same employee, time, status and position) are dropped. Only Details rows with Category `Client Office` are used. Time stamps are taken as IST, as exported.
+
+## Master tables (`master/`)
+
+| File | What it holds |
+|---|---|
+| `client_sites.xlsx` | One row per client office: `site_id, client, site_name, address, lat, lon, radius_m, status, source, verified_by, verified_on, notes` |
+| `ganit_sites.xlsx` | Ganit's own offices, same columns |
+| `project_aliases.xlsx` | `project_raw → client`, for example `Kissht-will leave → Kissht` |
+
+- `status` is `candidate`, `verified` or `retired`.
+- A client can have several offices. A punch inside any of them counts.
+- Leave `radius_m` blank to use the default. Fill it in to give one office its own radius.
+- Every time a table changes, a dated copy goes to `master/archive/`, so you can see which offices a past report used.
+- A problem in a table (a verified office without coordinates, a repeated `site_id`, an unknown status) stops the run with the row numbers.
+
+## The report
+
+The report has two sheets and nothing else.
+
+| Sheet | One row per | Columns |
+|---|---|---|
+| **Summary** | employee in Details | Employee name, Client, Total clock-ins, Clock-ins at client office, Clock-ins outside client office, Clock-ins with no clock-out |
+| **Clock-in details** | clock-in | Employee number, Employee name, Client, Date, Day, Clock-in, Clock-in counted as, Clocked in at, Clock-in address, Distance from client office (km), Client office measured from, Clock-in latitude and longitude, Clock-out, Clocked out at, Clock-out address, Hours (clock-in to clock-out) |
+
+- Both sheets count **clock-ins** (In punches), not days. Someone who clocks in twice in a day has two clock-ins, so these numbers can be a little higher than the days on the page.
+- A clock-in is at the client office when it is within 500 m (the radius) of one of that client's verified offices. Every other clock-in with a location is outside.
+- A clock-in's **clock-out** is the next punch of the same person on the same working day, when that punch is an Out. A clock-out after midnight and before 04:00 closes the day before (shown as "(next day)"). *Hours, clock-in to clock-out* in **Clock-in details** is the time between the two.
+- A clock-in followed by another clock-in, or by nothing that day, has no clock-out and no hours. *Clock-ins with no clock-out* says how many there were.
+- A clock-in with no location is in the total but in neither count; its row in **Clock-in details** reads *No location*.
+- Every clock-in is one row of **Clock-in details**, so each count in **Summary** can be checked there with a filter on *Clock-in counted as*. A clock-out with no clock-in before it that day also gets a row, with the clock-in blank.
+- **Summary** lists the people with the most outside clock-ins first. Someone with no clock-ins in the export has zeros.
+- The counts are blank, and the client reads *(no confirmed office)*, when the client has no verified office to measure from.
+- Two people with the same name get their employee number after the name.
+- The distance is measured to the nearest verified office of the employee's client, named in *Client office measured from*. Hours are shown as h:mm and add up in Excel.
+
+**Working sheets**
+
+`run.py --all-sheets` adds the tables the report is built from, for checking the tool and maintaining the office tables. The app's download never includes them.
+
+| Sheet | One row per | What to look at |
+|---|---|---|
+| **Days by status** | employee | Days by status and % at client office |
+| **Daily** | employee per working day | First In and Last Out times, status, nearest office, distance |
+| **Punches** | punch | Label, nearest office, distance, HRMS address |
+| **Exceptions** | issue | Everything to check by hand (below) |
+| **Site health** | office | Punches inside, p50/p95 distance, whether the anchor still fits |
+| **Proposed anchor updates** | office | Anchors that look more than 50 m off. Approve or reject each |
+| **Office candidates** | cluster | Where a client's employees clock in on weekday mornings |
+| **Run info** | | Files, counts and settings used |
+
+"Days" are days with at least one remote clock-in, not working days. % at client office is blank when the client has no usable office or the employee has no punches.
+
+Label cells in the working sheets are tinted: blue for Client office, aqua for Ganit office, orange for Review, grey for Remote.
+
+**Exceptions**
+
+| Type | Meaning |
+|---|---|
+| Client has no usable office | All of that client's punches are *Site unknown* |
+| Possibly missing from Details | Someone not in Details has 3 or more punches inside a client office |
+| Punches at another client's office | Someone in Details has 3 or more punches inside a different client's office |
+| No punches | A Details employee with no remote clock-ins in the export |
+| Day sent to Review | The first In was elsewhere but a later punch was at the client office |
+| Punch in Review band | 500–1,000 m from the office. The coordinates are given so you can check on a map |
+| No In punch | A day with only Out punches; its earliest punch decided the day |
+| Punches without location | How many of an employee's punches had no coordinates |
+| Listed twice in Details | The first row was used |
+
+## Rules in brief
+
+- **Working day.** Punches before `day_start` (04:00) belong to the previous day, so a clock-out a few minutes after midnight closes that day's shift instead of creating a new day. Set `day_start: "00:00"` for plain calendar days.
+- **Day status.** `day_rule: first_in`: the earliest In punch decides the day. If it was not at the client office but a later punch that day was, the day is *Review*. `day_rule: any`: the day is *Client office* if any punch was.
+- **Ganit office days** do not count towards % at client office unless `ganit_counts_as_present: true`.
+- **Anchor calibration.** For each office, the punches within 300 m are taken (at least 10 from 2 employees, or 15 when the client has one employee). If their median is more than 50 m from the anchor, the move is listed under *Proposed anchor updates*. Anchors are never changed automatically; copy an approved position into the office table yourself.
+- **Finding offices.** Weekday In punches between 07:00 and 12:00 are grouped (DBSCAN, 150 m, at least 5 punches). Groups at a Ganit office are dropped. A group used by one employee may be a home: check it by hand before adding it.
+
+All numbers above are in `config/settings.yaml`. Changing a setting needs no code change.
+
+## Monthly runbook
+
+1. Export the month's remote clock-ins from the HRMS.
+2. Update Details for anyone who joined, left or changed client.
+3. Run `run.py`, or double-click `run_app.bat` and choose the two files.
+4. Read the list on the page, or the **Summary** sheet of the report. Fix Details or the office tables where needed and run again.
+5. Share the report. To check the tool itself, run `run.py --all-sheets` and go through **Exceptions** and **Proposed anchor updates**.
+
+## Privacy
+
+- Location history is personal data. Keep the export, Details and the reports on this machine and limit who can open them.
+- The report is written next to the clock-ins file, not into this project. **If "no cloud" is a hard rule, keep those files, and ideally this project, outside OneDrive or any other synced folder.**
+- `.gitignore` keeps exports, reports and the office tables out of git. The office tables are excluded because an unverified candidate can turn out to be someone's home.
+- The app listens on `127.0.0.1` only, so other computers on the network cannot reach it. It refuses requests that come from another website, its pages load nothing from the internet (no fonts, scripts or map tiles), and it sends no usage statistics.
+- The export has no GPS accuracy column, so a weak fix cannot be told from a good one, and a fake-GPS app cannot be detected. That is what the Review band and the median anchors are for.
+
+## Tests
+
+```
+.venv\Scripts\python -m pytest
+```
+
+The tests use synthetic data. The regression check against the real November 2026 files runs only when you point it at them:
+
+```
+$env:GEOFENCE_NOV_CLOCKINS = "C:\path\Remote clock-ins Nov.xlsx"
+$env:GEOFENCE_NOV_DETAILS  = "C:\path\Details.xlsx"
+.venv\Scripts\python -m pytest tests\test_regression.py
+```
+
+It compares the label counts with `tests/baseline/november_2026.json`, checks the anchors come back within 50 m, and checks the run takes under 10 seconds. If a change to the rules is intended, set `GEOFENCE_UPDATE_BASELINE=1` once to accept the new counts.
+
+## Layout
+
+```
+config/settings.yaml      radius, review band, day rule, calibration, discovery
+master/                   office tables and project aliases, plus archive/
+geofence/io.py            load, check columns, clean; read and write master tables
+geofence/geo.py           haversine distance, choosing the office a punch is judged against
+geofence/classify.py      punch labels, day status, summary, clock-in counts for the report
+geofence/anchors.py       site health, anchor calibration, finding offices
+geofence/checks.py        exception checks
+geofence/pipeline.py      the whole run, shared by run.py and server.py
+geofence/report.py        Excel writer
+run.py                    command line
+server.py, run_app.bat    local web app (Python standard library only) and its launcher
+web/                      the pages: index.html, app.css, app.js, favicon.svg
+tests/                    pytest suite
+```

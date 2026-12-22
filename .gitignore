@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Location history is personal data. HRMS exports, Details and reports never go into git.
+data/
+output/
+report_*.xlsx
+Remote clock-ins*.xlsx
+Details*.xlsx
+
+# Office tables. An unverified candidate can turn out to be an employee's home,
+# so these stay out of git. Remove the next line once every row is verified or retired.
+master/*.xlsx
+master/archive/
+
+# Excel lock files and half-written files
+~$*.xlsx
+~writing_*.xlsx

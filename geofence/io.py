@@ -1,0 +1,404 @@
+"""Load, check and clean the input workbooks and the master tables.
+
+Every loader stops with a GeofenceError that says what is wrong, so a change
+to the HRMS export or a typo in a master table fails loudly instead of
+quietly producing wrong labels.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import shutil
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.datavalidation import DataValidation
+
+from . import GeofenceError
+from .settings import Settings
+
+TIMESTAMP_FORMAT = "%d-%b-%Y %H:%M:%S"
+
+# Header in the HRMS export -> name used in the code.
+CLOCKIN_COLUMNS = {
+    "Employee Number": "emp_no",
+    "Employee Name": "emp_name",
+    "Location": "hrms_location",
+    "Time Stamp": "ts_raw",
+    "Punch Status": "punch",
+    "Latitude": "lat",
+    "Longitude": "lon",
+    "Address": "address",
+}
+DETAILS_COLUMNS = {
+    "Employee Number": "emp_no",
+    "Full Name": "name",
+    "Current Location": "city",
+    "Project Name": "project",
+    "Category": "category",
+}
+DETAILS_OPTIONAL = {"DOJ": "doj"}
+
+SITE_COLUMNS = [
+    "site_id", "client", "site_name", "address", "lat", "lon", "radius_m",
+    "status", "source", "verified_by", "verified_on", "notes",
+]
+SITE_STATUSES = ("candidate", "verified", "retired")
+ALIAS_COLUMNS = ["project_raw", "client"]
+
+MASTER_FILES = {
+    "client_sites": "client_sites.xlsx",
+    "ganit_sites": "ganit_sites.xlsx",
+    "project_aliases": "project_aliases.xlsx",
+}
+
+
+# ---------------------------------------------------------------- text helpers
+
+def norm_key(value: object) -> str:
+    """Case- and spacing-insensitive key for matching headers, clients and projects."""
+    return " ".join(str(value).split()).casefold()
+
+
+def _clean_cell(value: object) -> object:
+    if pd.isna(value):
+        return np.nan
+    text = " ".join(str(value).split())
+    return text if text else np.nan
+
+
+def clean_text(series: pd.Series) -> pd.Series:
+    """Trim, collapse runs of whitespace (stray newlines included); blanks become missing."""
+    return pd.Series([_clean_cell(v) for v in series], index=series.index, dtype=object)
+
+
+def _first_line(value: object) -> object:
+    """HRMS addresses repeat themselves over several lines; keep the first."""
+    if pd.isna(value):
+        return np.nan
+    for line in str(value).splitlines():
+        text = " ".join(line.split())
+        if text:
+            return text
+    return np.nan
+
+
+# -------------------------------------------------------------- reading sheets
+
+def read_sheet(source, label: str) -> pd.DataFrame:
+    """First sheet of a workbook with every cell as text. `source` is a path or a file-like object."""
+    if isinstance(source, (str, Path)) and not Path(source).is_file():
+        raise GeofenceError(f"{label}: file not found: {source}")
+    try:
+        return pd.read_excel(source, dtype=str, engine="openpyxl")
+    except PermissionError as exc:
+        raise GeofenceError(f"{label}: the file is locked. Close it in Excel and try again.") from exc
+    except Exception as exc:  # openpyxl raises many types for a corrupt or non-xlsx file
+        raise GeofenceError(f"{label}: could not be read as an .xlsx workbook ({exc}).") from exc
+
+
+def _pick_columns(raw: pd.DataFrame, wanted: dict[str, str], label: str,
+                  optional: dict[str, str] | None = None) -> pd.DataFrame:
+    lookup = {norm_key(c): c for c in raw.columns}
+    missing = [name for name in wanted if norm_key(name) not in lookup]
+    if missing:
+        found = ", ".join(str(c) for c in raw.columns) or "(none)"
+        raise GeofenceError(
+            f"{label}: expected column(s) not found: {', '.join(missing)}.\n"
+            f"Columns in the file: {found}.\n"
+            "The file layout may have changed, so nothing was labelled."
+        )
+    out = pd.DataFrame({new: raw[lookup[norm_key(old)]] for old, new in wanted.items()})
+    for old, new in (optional or {}).items():
+        out[new] = raw[lookup[norm_key(old)]] if norm_key(old) in lookup else np.nan
+    return out
+
+
+# ------------------------------------------------------------ clock-ins export
+
+def load_clockins(source, label: str = "Clock-ins export") -> tuple[pd.DataFrame, dict]:
+    """Clean punches for every employee in the export.
+
+    Returns (punches, stats). punches has emp_no, emp_name, hrms_location, ts
+    (naive, IST as exported), punch ("In"/"Out"), lat, lon, address.
+    """
+    df = _pick_columns(read_sheet(source, label), CLOCKIN_COLUMNS, label)
+    rows_read = len(df)
+
+    for col in ("emp_no", "emp_name", "hrms_location", "ts_raw", "punch", "lat", "lon"):
+        df[col] = clean_text(df[col])
+    df["address"] = [_first_line(v) for v in df["address"]]
+
+    # Blank rows and the "Generated on ..." footer have no time stamp.
+    is_punch = df["emp_no"].notna() & df["ts_raw"].notna()
+    df = df[is_punch].copy()
+    if df.empty:
+        raise GeofenceError(f"{label}: no punches found (no row has both an Employee Number and a Time Stamp).")
+    df["emp_no"] = df["emp_no"].str.upper()
+
+    ts = pd.to_datetime(df["ts_raw"], format=TIMESTAMP_FORMAT, errors="coerce")
+    if ts.isna().any():
+        examples = ", ".join(repr(v) for v in df.loc[ts.isna(), "ts_raw"].head(3))
+        raise GeofenceError(
+            f"{label}: {int(ts.isna().sum())} Time Stamp value(s) are not in the expected format "
+            f"DD-Mon-YYYY HH:MM:SS, for example {examples}. Nothing was labelled."
+        )
+    df["ts"] = ts
+
+    punch = df["punch"].map(lambda v: {"in": "In", "out": "Out"}.get(norm_key(v)))
+    if punch.isna().any():
+        examples = ", ".join(repr(v) for v in df.loc[punch.isna(), "punch"].drop_duplicates().head(5))
+        raise GeofenceError(
+            f"{label}: Punch Status should be In or Out, but {int(punch.isna().sum())} row(s) have {examples}. "
+            "Nothing was labelled."
+        )
+    df["punch"] = punch
+
+    lat = pd.to_numeric(df["lat"], errors="coerce")
+    lon = pd.to_numeric(df["lon"], errors="coerce")
+    unreadable = int(((df["lat"].notna() & lat.isna()) | (df["lon"].notna() & lon.isna())).sum())
+    # A fix at exactly 0, 0 or off the globe is a device error, not a place.
+    usable = lat.between(-90, 90) & lon.between(-180, 180) & ~((lat == 0) & (lon == 0))
+    df["lat"] = lat.where(usable)
+    df["lon"] = lon.where(usable)
+
+    before = len(df)
+    df = df.drop_duplicates(subset=["emp_no", "ts", "punch", "lat", "lon"])
+    df = df.sort_values(["emp_no", "ts"], kind="stable").reset_index(drop=True)
+
+    stats = {
+        "rows_read": rows_read,
+        "non_punch_rows": int(rows_read - before),
+        "duplicates_dropped": int(before - len(df)),
+        "unreadable_coordinates": unreadable,
+        "punches": len(df),
+        "punches_without_location": int(df["lat"].isna().sum()),
+        "employees": int(df["emp_no"].nunique()),
+    }
+    columns = ["emp_no", "emp_name", "hrms_location", "ts", "punch", "lat", "lon", "address"]
+    return df[columns], stats
+
+
+# --------------------------------------------------------------------- Details
+
+def load_details(source, aliases: dict[str, str], settings: Settings,
+                 label: str = "Details") -> tuple[pd.DataFrame, dict]:
+    """Client-deployed employees: emp_no, name, city, project, client, client_key, doj.
+
+    `aliases` maps norm_key(project name) -> client. Projects without an alias
+    are their own client.
+    """
+    df = _pick_columns(read_sheet(source, label), DETAILS_COLUMNS, label, DETAILS_OPTIONAL)
+    for col in ("emp_no", "name", "city", "project", "category"):
+        df[col] = clean_text(df[col])
+    df = df[df["emp_no"].notna()].copy()
+    df["emp_no"] = df["emp_no"].str.upper()
+    df["doj"] = pd.to_datetime(df["doj"], errors="coerce").dt.date
+
+    wanted = norm_key(settings.client_category)
+    in_scope = df["category"].map(lambda v: pd.notna(v) and norm_key(v) == wanted)
+    other = df.loc[~in_scope, "category"].fillna("(blank)").value_counts().to_dict()
+    df = df[in_scope].copy()
+    if df.empty:
+        raise GeofenceError(
+            f"{label}: no employee has Category '{settings.client_category}'. "
+            f"Categories found: {', '.join(other) or '(none)'}."
+        )
+
+    df["project"] = df["project"].fillna("(no project)")
+    df["client"] = df["project"].map(lambda p: aliases.get(norm_key(p), p))
+    df["client_key"] = df["client"].map(norm_key)
+    df["name"] = df["name"].fillna(df["emp_no"])
+
+    repeats = df[df.duplicated("emp_no", keep="first")]
+    duplicates = [
+        {"emp_no": r.emp_no, "name": r.name, "client": r.client}
+        for r in repeats.itertuples(index=False)
+    ]
+    df = df.drop_duplicates("emp_no", keep="first").reset_index(drop=True)
+
+    info = {"employees": len(df), "other_categories": other, "duplicates": duplicates}
+    return df[["emp_no", "name", "city", "project", "client", "client_key", "doj"]], info
+
+
+# --------------------------------------------------------------- master tables
+
+def validate_sites(raw: pd.DataFrame, label: str, kind: str) -> pd.DataFrame:
+    """Check and type a sites table. kind is "client" or "ganit".
+
+    Returns SITE_COLUMNS plus client_key and has_coords. Reports every problem
+    at once so the table can be fixed in one pass.
+    """
+    raw = raw.reset_index(drop=True)
+    lookup = {norm_key(c): c for c in raw.columns}
+    required = ["site_id", "lat", "lon", "status"] + (["client"] if kind == "client" else [])
+    missing = [c for c in required if c not in lookup]
+    if missing:
+        found = ", ".join(str(c) for c in raw.columns) or "(none)"
+        raise GeofenceError(f"{label}: expected column(s) not found: {', '.join(missing)}. Columns in the file: {found}.")
+
+    df = pd.DataFrame({
+        col: clean_text(raw[lookup[col]]) if col in lookup else pd.Series(np.nan, index=raw.index, dtype=object)
+        for col in SITE_COLUMNS
+    })
+    df = df.dropna(how="all")
+    row_no = {idx: pos + 2 for pos, idx in enumerate(raw.index)}  # row number as Excel shows it
+    problems: list[str] = []
+
+    def where(mask: pd.Series) -> str:
+        return ", ".join(str(row_no[i]) for i in df.index[mask])
+
+    blank_id = df["site_id"].isna()
+    if blank_id.any():
+        problems.append(f"row(s) {where(blank_id)}: site_id is blank")
+    repeated = df["site_id"].notna() & df["site_id"].map(norm_key).duplicated(keep=False)
+    if repeated.any():
+        problems.append(f"row(s) {where(repeated)}: site_id is used more than once")
+
+    df["status"] = df["status"].map(lambda v: norm_key(v) if pd.notna(v) else v)
+    bad_status = ~df["status"].isin(SITE_STATUSES)
+    if bad_status.any():
+        problems.append(f"row(s) {where(bad_status)}: status must be one of {', '.join(SITE_STATUSES)}")
+
+    numbers = {}
+    for col in ("lat", "lon", "radius_m"):
+        numbers[col] = pd.to_numeric(df[col], errors="coerce")
+        not_number = df[col].notna() & numbers[col].isna()
+        if not_number.any():
+            problems.append(f"row(s) {where(not_number)}: {col} is not a number")
+    lat, lon, radius = numbers["lat"], numbers["lon"], numbers["radius_m"]
+
+    half = lat.notna() ^ lon.notna()
+    if half.any():
+        problems.append(f"row(s) {where(half)}: lat and lon must both be filled or both be blank")
+    off_globe = (lat.notna() & ~lat.between(-90, 90)) | (lon.notna() & ~lon.between(-180, 180))
+    if off_globe.any():
+        problems.append(f"row(s) {where(off_globe)}: lat must be -90 to 90 and lon -180 to 180")
+    has_coords = lat.notna() & lon.notna()
+    unplaced = (df["status"] == "verified") & ~has_coords
+    if unplaced.any():
+        problems.append(f"row(s) {where(unplaced)}: a verified office needs lat and lon")
+    bad_radius = radius.notna() & (radius <= 0)
+    if bad_radius.any():
+        problems.append(f"row(s) {where(bad_radius)}: radius_m must be above 0 (leave blank for the default)")
+
+    if kind == "client":
+        no_client = df["client"].isna()
+        if no_client.any():
+            problems.append(f"row(s) {where(no_client)}: client is blank")
+    else:
+        df["client"] = df["client"].fillna("Ganit")
+
+    if problems:
+        raise GeofenceError(f"{label} has {len(problems)} problem(s):\n  - " + "\n  - ".join(problems))
+
+    df["lat"], df["lon"], df["radius_m"] = lat, lon, radius
+    df["client_key"] = df["client"].map(norm_key)
+    df["has_coords"] = has_coords
+    return df.reset_index(drop=True)
+
+
+def load_sites(path: str | Path, kind: str) -> pd.DataFrame:
+    path = Path(path)
+    return validate_sites(read_sheet(path, path.name), path.name, kind)
+
+
+def usable_sites(sites: pd.DataFrame, statuses: tuple[str, ...]) -> pd.DataFrame:
+    """Offices that may be used for labelling: the right status and a position."""
+    return sites[sites["status"].isin(statuses) & sites["has_coords"]].reset_index(drop=True)
+
+
+def validate_aliases(raw: pd.DataFrame, label: str) -> pd.DataFrame:
+    raw = raw.reset_index(drop=True)
+    lookup = {norm_key(c): c for c in raw.columns}
+    missing = [c for c in ALIAS_COLUMNS if c not in lookup]
+    if missing:
+        found = ", ".join(str(c) for c in raw.columns) or "(none)"
+        raise GeofenceError(f"{label}: expected column(s) not found: {', '.join(missing)}. Columns in the file: {found}.")
+    df = pd.DataFrame({col: clean_text(raw[lookup[col]]) for col in ALIAS_COLUMNS}).dropna(how="all")
+    row_no = {idx: pos + 2 for pos, idx in enumerate(raw.index)}
+    half = df["project_raw"].isna() | df["client"].isna()
+    if half.any():
+        rows = ", ".join(str(row_no[i]) for i in df.index[half])
+        raise GeofenceError(f"{label}: row(s) {rows} need both project_raw and client.")
+    keys = df["project_raw"].map(norm_key)
+    clash = keys.duplicated(keep=False) & (df.groupby(keys)["client"].transform("nunique") > 1)
+    if clash.any():
+        names = ", ".join(sorted(set(df.loc[clash, "project_raw"])))
+        raise GeofenceError(f"{label}: the same project maps to two different clients: {names}.")
+    return df.reset_index(drop=True)
+
+
+def load_aliases(path: str | Path) -> dict[str, str]:
+    path = Path(path)
+    df = validate_aliases(read_sheet(path, path.name), path.name)
+    return {norm_key(p): c for p, c in zip(df["project_raw"], df["client"])}
+
+
+# ------------------------------------------------- writing and archiving masters
+
+_HEADER_FILL = PatternFill("solid", fgColor="1F3A5F")
+_HEADER_FONT = Font(bold=True, color="FFFFFF")
+
+
+def write_master(df: pd.DataFrame, path: str | Path) -> None:
+    """Write a master table with a readable header and a drop-down for status."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"~writing_{path.name}")
+    try:
+        with pd.ExcelWriter(tmp, engine="openpyxl") as writer:
+            df.to_excel(writer, index=False, sheet_name=path.stem)
+            ws = writer.sheets[path.stem]
+            ws.freeze_panes = "B2"
+            for i, name in enumerate(df.columns, start=1):
+                cell = ws.cell(row=1, column=i)
+                cell.fill, cell.font = _HEADER_FILL, _HEADER_FONT
+                cell.alignment = Alignment(vertical="center")
+                longest = max([len(str(name))] + [len(str(v)) for v in df[name].dropna()])
+                ws.column_dimensions[get_column_letter(i)].width = min(max(longest + 2, 10), 60)
+                if name == "status":
+                    rule = DataValidation(type="list", formula1='"' + ",".join(SITE_STATUSES) + '"', allow_blank=False)
+                    rule.error = "Use candidate, verified or retired."
+                    ws.add_data_validation(rule)
+                    letter = get_column_letter(i)
+                    rule.add(f"{letter}2:{letter}500")
+        tmp.replace(path)
+    except PermissionError as exc:
+        raise GeofenceError(f"{path.name} is locked. Close it in Excel and try again.") from exc
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def archive_if_changed(path: str | Path) -> Path | None:
+    """Keep a dated copy in archive/ whenever a master file differs from its newest archived copy."""
+    path = Path(path)
+    if not path.is_file():
+        return None
+    archive = path.parent / "archive"
+    archive.mkdir(exist_ok=True)
+    copies = sorted(archive.glob(f"{path.stem}_*{path.suffix}"))
+    if copies and _digest(copies[-1]) == _digest(path):
+        return None
+    stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    target = archive / f"{path.stem}_{stamp}{path.suffix}"
+    serial = 1
+    while target.exists():
+        serial += 1
+        target = archive / f"{path.stem}_{stamp}_{serial}{path.suffix}"
+    shutil.copy2(path, target)
+    return target
+
+
+def archive_masters(master_dir: str | Path) -> list[Path]:
+    """Archive every master file that has changed since its last archived copy."""
+    made = (archive_if_changed(Path(master_dir) / name) for name in MASTER_FILES.values())
+    return [p for p in made if p is not None]

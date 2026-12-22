@@ -1,0 +1,7 @@
+# Python 3.11. Installing needs internet once; after that nothing goes online.
+pandas==3.1.2
+numpy==2.4.6
+openpyxl==3.1.5
+pyyaml==6.0.4
+scikit-learn==1.9.1    # DBSCAN, for finding offices
+pytest==9.2.0

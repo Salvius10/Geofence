@@ -1,0 +1,110 @@
+{
+  "about": "Label counts for the November 2026 export, with the offices below all usable (a preview run) and the default settings. tests/test_regression.py compares every run against 'expected'. The offices are pinned here so that editing master/ does not move the baseline. AVANSE-02 is left out on purpose: it may be an employee's home, and this file is tracked in git.",
+  "month": "2026-11",
+  "client_sites": [
+    [
+      "PFL-01",
+      "PFL",
+      18.53533,
+      73.91354
+    ],
+    [
+      "NIVA-01",
+      "Niva Bupa",
+      28.40107,
+      77.10336
+    ],
+    [
+      "ADOBE-01",
+      "Adobe",
+      12.94489,
+      77.6956
+    ],
+    [
+      "HDFC-01",
+      "HDFC AMC",
+      18.92919,
+      72.8272
+    ],
+    [
+      "HDFC-02",
+      "HDFC AMC",
+      19.06641,
+      72.99894
+    ],
+    [
+      "AVANSE-01",
+      "Avanse",
+      19.10875,
+      72.88342
+    ],
+    [
+      "JANA-01",
+      "Jana",
+      12.95165,
+      77.64249
+    ],
+    [
+      "GSK-01",
+      "GSK",
+      19.00861,
+      72.8202
+    ],
+    [
+      "TCPL-01",
+      "TCPL",
+      13.05149,
+      77.59471
+    ],
+    [
+      "WIPRO-01",
+      "Wipro",
+      12.92828,
+      77.63303
+    ]
+  ],
+  "ganit_sites": [
+    [
+      "GANIT-NCR",
+      "Ganit",
+      28.41847,
+      77.03788
+    ],
+    [
+      "GANIT-BLR",
+      "Ganit",
+      12.97107,
+      77.61834
+    ],
+    [
+      "GANIT-CHN",
+      "Ganit",
+      12.95761,
+      80.24556
+    ]
+  ],
+  "project_aliases": [
+    [
+      "Kissht-will leave",
+      "Kissht"
+    ]
+  ],
+  "expected": {
+    "punch_labels": {
+      "Client office": 191,
+      "Ganit office": 4,
+      "Review": 8,
+      "Remote": 300,
+      "Site unknown": 81,
+      "No location": 10
+    },
+    "day_statuses": {
+      "Client office": 138,
+      "Ganit office": 2,
+      "Review": 8,
+      "Remote": 127,
+      "Site unknown": 45,
+      "No location": 0
+    }
+  }
+}

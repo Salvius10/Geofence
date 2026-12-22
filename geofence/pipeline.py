@@ -1,0 +1,234 @@
+"""The whole run: load and clean, label, summarise, check. Used by run.py and server.py."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+
+from . import (CLIENT_OFFICE, GANIT_OFFICE, LABELS, REMOTE, REVIEW, SITE_UNKNOWN, GeofenceError, anchors, checks,
+               classify, io)
+from .settings import Settings, describe, parse_hhmm
+
+
+# Labels a person can confirm by looking at a map.
+MAP_CHECKABLE = (CLIENT_OFFICE, GANIT_OFFICE, REVIEW, REMOTE)
+
+
+@dataclass
+class Prepared:
+    """Cleaned inputs. Labelling can be repeated on this with different settings."""
+    month: str
+    punches: pd.DataFrame        # every employee's punches in the month, with work_date
+    employees: pd.DataFrame      # client-deployed employees from Details
+    client_sites: pd.DataFrame   # every row of client_sites.xlsx, validated
+    ganit_sites: pd.DataFrame
+    stats: dict
+    details_info: dict
+    clockins_name: str
+    details_name: str
+
+
+@dataclass
+class Result:
+    month: str
+    preview: bool
+    clockins: pd.DataFrame          # the report: one row per employee, clock-ins and hours at and outside the office
+    clockin_details: pd.DataFrame   # the report: every clock-in with its clock-out, where and how long
+    summary: pd.DataFrame
+    daily: pd.DataFrame
+    punches: pd.DataFrame
+    exceptions: pd.DataFrame
+    site_health: pd.DataFrame
+    proposed: pd.DataFrame
+    candidates: pd.DataFrame
+    run_info: pd.DataFrame
+    punch_counts: dict[str, int]
+    day_counts: dict[str, int]
+    offices_used: int
+    radius_check: pd.DataFrame | None = None   # optional sheets, filled in on request
+    validation: pd.DataFrame | None = None
+    months: list[str] = field(default_factory=list)   # months the export covers, for choosing another one
+    client_offices: pd.DataFrame = field(default_factory=pd.DataFrame)   # the offices the labels were measured from
+    ganit_offices: pd.DataFrame = field(default_factory=pd.DataFrame)
+
+    @property
+    def report_name(self) -> str:
+        return f"report_{self.month}{'_PREVIEW' if self.preview else ''}.xlsx"
+
+
+def _source_name(source, given: str | None) -> str:
+    if given:
+        return given
+    if isinstance(source, (str, Path)):
+        return Path(source).name
+    return getattr(source, "name", "uploaded file")
+
+
+def prepare(clockins, details, master_dir: str | Path, settings: Settings, month: str | None = None,
+            clockins_name: str | None = None, details_name: str | None = None) -> Prepared:
+    """Load everything and keep the punches of one month.
+
+    clockins / details: a path or an open file. month: "YYYY-MM"; when omitted,
+    the month with the most punches in the export.
+    """
+    master_dir = Path(master_dir)
+    aliases = io.load_aliases(master_dir / io.MASTER_FILES["project_aliases"])
+    client_sites = io.load_sites(master_dir / io.MASTER_FILES["client_sites"], "client")
+    ganit_sites = io.load_sites(master_dir / io.MASTER_FILES["ganit_sites"], "ganit")
+    punches, stats = io.load_clockins(clockins)
+    employees, details_info = io.load_details(details, aliases, settings)
+
+    # A punch before day_start belongs to the previous working day.
+    start = parse_hhmm(settings.day_start, "day_start")
+    shifted = punches["ts"] - pd.Timedelta(hours=start.hour, minutes=start.minute)
+    punches["work_date"] = shifted.dt.normalize()
+    months = punches["work_date"].dt.strftime("%Y-%m")
+
+    if month is None:
+        month = months.mode().iloc[0]
+    elif not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
+        raise GeofenceError(f"The month must look like 2026-11. Found: {month!r}.")
+    in_month = months == month
+    if not in_month.any():
+        raise GeofenceError(
+            f"The clock-ins export has no punches for {month}. "
+            f"It covers {punches['ts'].min():%d-%b-%Y} to {punches['ts'].max():%d-%b-%Y}."
+        )
+    stats["outside_month"] = int((~in_month).sum())
+    # A few punches just before midnight on the 1st do not make the export "cover" the month before.
+    share = months.value_counts(normalize=True)
+    stats["months"] = sorted(m for m, part in share.items() if part >= 0.10 or m == month)
+    punches = punches[in_month].reset_index(drop=True)
+
+    return Prepared(
+        month=month, punches=punches, employees=employees, client_sites=client_sites, ganit_sites=ganit_sites,
+        stats=stats, details_info=details_info,
+        clockins_name=_source_name(clockins, clockins_name), details_name=_source_name(details, details_name),
+    )
+
+
+def _label(prep: Prepared, settings: Settings, statuses: tuple[str, ...]):
+    client_sites = io.usable_sites(prep.client_sites, statuses)
+    ganit_sites = io.usable_sites(prep.ganit_sites, statuses)
+    deployed = prep.punches.reset_index(names="source_row").merge(
+        prep.employees[["emp_no", "name", "client", "client_key"]], on="emp_no", how="inner")
+    labelled = classify.label_punches(deployed, client_sites, ganit_sites, settings)
+    daily = classify.daily_status(labelled, settings)
+    return client_sites, ganit_sites, labelled, daily
+
+
+def _counts(series: pd.Series) -> dict[str, int]:
+    found = series.value_counts()
+    return {label: int(found.get(label, 0)) for label in LABELS}
+
+
+def evaluate(prep: Prepared, settings: Settings, include_candidates: bool = False) -> Result:
+    """Label the prepared month and build the report tables and the working tables.
+
+    include_candidates: also use offices still marked `candidate`. The result
+    is a preview and must not be shared as attendance.
+    """
+    statuses = ("verified", "candidate") if include_candidates else ("verified",)
+    client_sites, ganit_sites, labelled, daily = _label(prep, settings, statuses)
+
+    summary = classify.summarise(daily, prep.employees, labelled, client_sites, settings)
+    clockins, clockin_details = classify.clockin_report(labelled, prep.employees, client_sites, settings,
+                                                        ganit_sites)
+    health = anchors.site_health(prep.punches, prep.employees, prep.client_sites, prep.ganit_sites,
+                                 settings, statuses)
+    proposed = anchors.proposed_updates(health, settings)
+    candidates = anchors.discover_offices(labelled, prep.employees, prep.client_sites, prep.ganit_sites, settings)
+    exceptions = checks.build_exceptions(labelled, daily, prep.punches, prep.employees, client_sites,
+                                         settings, prep.details_info["duplicates"])
+
+    result = Result(
+        month=prep.month, preview=include_candidates, clockins=clockins, clockin_details=clockin_details,
+        summary=summary, daily=daily, punches=labelled,
+        exceptions=exceptions, site_health=health, proposed=proposed, candidates=candidates,
+        run_info=pd.DataFrame(), punch_counts=_counts(labelled["label"]), day_counts=_counts(daily["status"]),
+        offices_used=len(client_sites), months=prep.stats["months"],
+        client_offices=client_sites, ganit_offices=ganit_sites,
+    )
+    result.run_info = _run_info(prep, settings, result, statuses, len(ganit_sites))
+    return result
+
+
+def run(clockins, details, master_dir: str | Path, settings: Settings, month: str | None = None,
+        include_candidates: bool = False, clockins_name: str | None = None,
+        details_name: str | None = None) -> Result:
+    prep = prepare(clockins, details, master_dir, settings, month, clockins_name, details_name)
+    return evaluate(prep, settings, include_candidates)
+
+
+def radius_check(prep: Prepared, settings: Settings, radii: list[float],
+                 include_candidates: bool = False) -> pd.DataFrame:
+    """Day statuses at several default radii, and how many days differ from the configured radius.
+
+    Offices with their own radius_m keep it; only the default changes.
+    """
+    statuses = ("verified", "candidate") if include_candidates else ("verified",)
+    key = ["emp_no", "work_date"]
+    base = _label(prep, settings, statuses)[3].set_index(key)["status"]
+    rows = []
+    for radius in sorted(set(radii) | {settings.radius_m}):
+        daily = _label(prep, replace(settings, radius_m=radius), statuses)[3].set_index(key)["status"]
+        row = {"radius_m": radius, "configured": "yes" if radius == settings.radius_m else ""}
+        row.update(_counts(daily))
+        row["days_changed"] = int((daily != base).sum())
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def validation_sample(result: Result, size: int = 50, seed: int = 2026) -> pd.DataFrame:
+    """Random punches to label by hand on a map, to measure how often the tool agrees.
+
+    The same seed gives the same sample, so a rerun does not throw away labelling already done.
+    """
+    checkable = result.punches[result.punches["label"].isin(MAP_CHECKABLE)]
+    sample = checkable.sample(n=min(size, len(checkable)), random_state=seed)
+    sample = sample.sort_values(["client", "emp_no", "ts"], kind="stable").reset_index(drop=True)
+    sample["map_query"] = [f"{lat:.6f}, {lon:.6f}" for lat, lon in zip(sample["lat"], sample["lon"])]
+    sample["hand_label"] = ""
+    sample["agree"] = ""
+    return sample
+
+
+def _run_info(prep: Prepared, settings: Settings, result: Result, statuses: tuple[str, ...],
+              ganit_used: int) -> pd.DataFrame:
+    stats, info = prep.stats, prep.details_info
+    rows: list[tuple[str, object]] = []
+    if result.preview:
+        rows.append(("PREVIEW RUN", "Offices still marked candidate were used. Do not share this as attendance."))
+    elif result.offices_used == 0:
+        rows.append(("NOTE", f"No client office is marked verified yet, so every punch is {SITE_UNKNOWN}."))
+    rows += [
+        ("Month", prep.month),
+        ("Generated", datetime.now().strftime("%d-%b-%Y %H:%M")),
+        ("Clock-ins file", prep.clockins_name),
+        ("Details file", prep.details_name),
+        ("Office statuses used for labels", ", ".join(statuses)),
+        ("Client offices used", result.offices_used),
+        ("Ganit offices used", ganit_used),
+        ("Rows in the export", stats["rows_read"]),
+        ("Blank or footer rows dropped", stats["non_punch_rows"]),
+        ("Duplicate punches dropped", stats["duplicates_dropped"]),
+        ("Punches outside the month, left out", stats["outside_month"]),
+        ("Punches in the month, all employees", len(prep.punches)),
+        ("Employees in the export", int(prep.punches["emp_no"].nunique())),
+        ("Client-deployed employees in Details", info["employees"]),
+        ("Their punches (the Punches sheet)", len(result.punches)),
+        ("Their employee-days (the Daily sheet)", len(result.daily)),
+    ]
+    if stats["unreadable_coordinates"]:
+        rows.append(("Punches with unreadable coordinates", stats["unreadable_coordinates"]))
+    if info["other_categories"]:
+        left_out = ", ".join(f"{name} ({n})" for name, n in info["other_categories"].items())
+        rows.append(("Details rows left out by Category", left_out))
+    rows += [(f"Punch label: {label}", n) for label, n in result.punch_counts.items()]
+    rows += [(f"Day status: {label}", n) for label, n in result.day_counts.items()]
+    rows += [(f"Setting: {name}", value) for name, value in describe(settings)]
+    return pd.DataFrame(rows, columns=["item", "value"])

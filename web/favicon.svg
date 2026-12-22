@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- The ring mark: an office's radius with its centre. -->
+  <circle cx="12" cy="12" r="10" fill="#232323"/>
+  <circle cx="12" cy="12" r="4.5" fill="#a1ffcb"/>
+</svg>

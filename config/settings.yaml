@@ -1,0 +1,26 @@
+# Client-office geofence settings. Change a value here; no code changes needed.
+# Times must be in quotes ("07:00"), or YAML reads them as numbers.
+
+radius_m: 500                  # default office radius; an office can override it in its radius_m column
+review_band_m: 500             # 500-1,000 m from the office -> Review
+day_rule: first_in             # first_in | any
+day_start: "04:00"             # punches before this belong to the previous working day
+                               # ("00:00" = plain calendar days)
+ganit_counts_as_present: false # true = a Ganit-office day counts in "% at client office"
+client_category: Client Office # Details rows with this Category are the client-deployed employees
+
+calibration:
+  window_m: 300                # punches this close to the anchor are used to check it
+  min_punches: 10
+  min_employees: 2
+  min_punches_single_employee: 15   # used instead when the client has one employee
+  min_shift_m: 50              # suggest a new anchor only if it moves more than this
+
+discovery:
+  eps_m: 150
+  min_samples: 5
+  in_window: ["07:00", "12:00"]
+  top_n: 3                     # clusters listed per client
+
+exceptions:
+  unlisted_min_punches: 3
