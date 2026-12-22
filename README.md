@@ -28,7 +28,7 @@ The client offices were confirmed on 11 Dec 2026: 13 rows are `verified`. Still 
 - `PFL-02`, `WIPRO-02`, `AVADA-02`, `AVADA-03` and `KISSHT-01` had no clock-ins nearby, so their pins are not checked against clock-ins. Check them on a map.
 - `HDFC-02` (Vashi), `AVANSE-02` (J B Nagar) and `WIPRO-01` (Koramangala) are places where employees clock in that are not in the office list. They stay `candidate`. Verify one only if the client has an office there, or set it to `retired` to keep it but never use it.
 - `AVADA-01` (Gurugram) has no address yet.
-- The four Ganit offices are still `candidate`, and `GANIT-MUM` has no coordinates.
+- Ganit has three offices, all `verified`: `GANIT-BLR` at Rockline Centre, MG Road, Bengaluru; `GANIT-NCR` at Iris Tech Park, Sector 48, Gurugram (the export's *Ganit Delhi NCR* staff work there); `GANIT-CHN` at Geeyam Tech Square, Perungudi, Chennai. There is no Mumbai office: the export's *Ganit Office Mumbai* staff are listed with their clock-ins and clock-outs, never judged at or outside an office (`ganit_staff.no_office` in `config/settings.yaml`).
 
 To see what the candidate offices would give before verifying them, run with `--preview`, or press **Use unconfirmed offices** in the app. A preview report is named `..._PREVIEW.xlsx`, has red sheet tabs, and must not be shared as attendance.
 
@@ -114,13 +114,17 @@ Double-click `run_app.bat`, or run `.venv\Scripts\python server.py`. Your browse
 1. Choose the remote clock-ins export and the Details file.
 2. Press **Show attendance**. If a file is missing, the reason is written under its box. Once the files are read they fold into one line; **Change files** opens them again.
 
-The **Dashboard** shows, for everyone in the clock-ins export, **how many of the days they clocked in were at their office**: the client office for client-deployed employees (those in Details), any Ganit office for everyone else (the Ganit office staff).
+The **Dashboard** shows, for everyone in the clock-ins export, **how many of the days they clocked in were at their office**: the client office for client-deployed employees (those in Details), any Ganit office for everyone else (the Ganit office staff). Ganit staff whose location has no Ganit office (Mumbai) are not judged: their days show only that they clocked in.
 
-- Three figures beside the heading: **Employees** (everyone in the export, the headcount), **Client office** (the client-deployed employees) and **Ganit office** (the Ganit office staff). The last two open a list: the clients with their confirmed offices, or the Ganit locations from the export (such as Ganit Office Mumbai) with the Ganit offices they are measured from.
-- **By client** and **By Ganit office**: each client's, or each Ganit location's, share of days at the office, lowest first.
-- **Employees**: one row per person, lowest share first. The share is the days at their office out of the days clocked in. The squares are the days the export covers (a week shows five or seven, a month its thirty or so): green at the client office, orange outside, grey no clock-in (weekends lighter). Point at a square for that day's place and times.
+- Three figures beside the heading: **Employees** (everyone in the export, the headcount), **Client office** (the client-deployed employees) and **Ganit office** (the Ganit office staff). The last two open a list: the clients with their confirmed offices, or the Ganit locations from the export (such as Ganit Office Chennai) with the Ganit offices they are measured from. The Employees figure always counts everyone.
+- **By client**: each client with a bar and its days at the client office out of the days clocked in, lowest share first.
+- **By Ganit office**: each Ganit location as the export names it, with its number of employees.
+- Choosing a line in **By client** or **By Ganit office**, or a name in the Client office or Ganit office list, shows only its people in the Employees list. Choosing the same line again shows the whole group again.
+- **Employees**: one row per person, lowest share first: a bar and the days at their office out of the days clocked in (no percentages). The squares are the days the export covers (a week shows five or seven, a month its thirty or so): green at their office, orange outside, grey-blue clocked in with no Ganit office to judge it by (Mumbai), light grey no clock-in (weekends lighter). Mumbai staff's rows read *N days clocked in*. Point at a square for that day's place and times.
 - Open a row (the name) for every day the person clocked in: the date, the first clock-in, the last clock-out, where they were, and how far that was from the client office. A clock-out after midnight and before 04:00 closes the day before.
-- **Show** above the list picks who is in it: *All employees*, *Client office employees* or *Ganit office employees*. **Find an employee** searches it by name, number, client or Ganit office. The column headings sort the list.
+- **Show** above the list picks who is in it: *All employees*, *Client office employees*, *Ganit Bangalore and Gurugram* (Ganit Office Bengaluru and Ganit Delhi NCR, the Gurugram office's staff) or *Others: Chennai and Mumbai* (every other Ganit location). Which locations are which is set in `config/settings.yaml` (`ganit_staff`).
+- Choosing one of the last three adds a second list next to it: **Client** (*All clients*, then each client) or **Ganit office** (*All*, then each Ganit location of that choice as the export names it). Choosing a line in By client or By Ganit office sets both lists to it.
+- **Find an employee** searches what is shown by name, number, client or Ganit office. The column headings sort the list.
 - A client employee's day counts as at the client office when the first clock-in is within 500 m (the radius) of one of the client's confirmed offices; days at a Ganit office and in the Review band count as outside. A Ganit office employee's day counts as at the office when the first clock-in is within the radius of any confirmed Ganit office.
 - **Download Excel report** gives the two-sheet report described below: clock-ins per employee, and every clock-in in detail.
 
@@ -184,7 +188,7 @@ The report has two sheets and nothing else.
 | **Summary** | employee: client staff in Details, then the Ganit office staff | Employee name, Works at, Client or Ganit office, Total clock-ins, Clock-ins at their office, Clock-ins outside their office, Clock-ins with no clock-out |
 | **Clock-in details** | clock-in | Employee number, Employee name, Works at, Client or Ganit office, Date, Day, Clock-in, Clock-in counted as, Clocked in at, Clock-in address, Distance from their office (km), Office measured from, Clock-in latitude and longitude, Clock-out, Clocked out at, Clock-out address, Hours (clock-in to clock-out) |
 
-*Their office* is the client's offices for client staff (*Works at* Client office), and any Ganit office for the Ganit office staff (*Works at* Ganit office: everyone in the export who is not a client-deployed employee in Details; *Client or Ganit office* is their Location in the export, such as Ganit Office Mumbai).
+*Their office* is the client's offices for client staff (*Works at* Client office), and any Ganit office for the Ganit office staff (*Works at* Ganit office: everyone in the export who is not a client-deployed employee in Details; *Client or Ganit office* is their Location in the export, such as Ganit Office Bengaluru).
 
 - Both sheets count **clock-ins** (In punches), not days. Someone who clocks in twice in a day has two clock-ins, so these numbers can be a little higher than the days on the page.
 - A client employee's clock-in is at their office when it is within 500 m (the radius) of one of that client's verified offices; a Ganit office employee's, when it is within the radius of any verified Ganit office. Every other clock-in with a location is outside. A client employee at a Ganit office is outside the client office.
@@ -194,6 +198,7 @@ The report has two sheets and nothing else.
 - Every clock-in is one row of **Clock-in details**, so each count in **Summary** can be checked there with a filter on *Clock-in counted as*. A clock-out with no clock-in before it that day also gets a row, with the clock-in blank.
 - **Summary** lists the client staff first, then the Ganit office staff, each with the most outside clock-ins first. Someone in Details with no clock-ins in the export has zeros.
 - The counts are blank, and the client reads *(no confirmed office)*, when the client has no verified office to measure from; for the Ganit office staff, *(no confirmed Ganit office)* when no Ganit office is verified.
+- Staff whose Location has no Ganit office (*Ganit Office Mumbai*, from `ganit_staff.no_office`) are listed, not judged: *Client or Ganit office* reads *Ganit Office Mumbai (no Ganit office)*, their at and outside counts are blank, and each clock-in reads *Clocked in (no Ganit office)* with no distance and no colour. Their total clock-ins, clock-outs and hours are as usual.
 - Two people with the same name get their employee number after the name.
 - The distance is measured to the nearest verified office of the employee's client, or for the Ganit office staff to the nearest verified Ganit office, named in *Office measured from*. Hours are shown as h:mm and add up in Excel.
 
@@ -235,6 +240,7 @@ Label cells in the working sheets are tinted: blue for Client office, aqua for G
 - **Working day.** Punches before `day_start` (04:00) belong to the previous day, so a clock-out a few minutes after midnight closes that day's shift instead of creating a new day. Set `day_start: "00:00"` for plain calendar days.
 - **Day status.** `day_rule: first_in`: the earliest In punch decides the day. If it was not at the client office but a later punch that day was, the day is *Review*. `day_rule: any`: the day is *Client office* if any punch was.
 - **Ganit office days** do not count towards % at client office unless `ganit_counts_as_present: true`.
+- **Ganit office staff by Location.** `ganit_staff.main_offices` (Ganit Office Bengaluru, Ganit Delhi NCR) are the dashboard's *Ganit Bangalore and Gurugram*; every other Ganit location is under *Others*. `ganit_staff.no_office` (Ganit Office Mumbai) lists Locations with no Ganit office: their staff's clock-ins and clock-outs are listed, never judged. Names match whatever their case and spacing.
 - **Anchor calibration.** For each office, the punches within 300 m are taken (at least 10 from 2 employees, or 15 when the client has one employee). If their median is more than 50 m from the anchor, the move is listed under *Proposed anchor updates*. Anchors are never changed automatically; copy an approved position into the office table yourself.
 - **Finding offices.** Weekday In punches between 07:00 and 12:00 are grouped (DBSCAN, 150 m, at least 5 punches). Groups at a Ganit office are dropped. A group used by one employee may be a home: check it by hand before adding it.
 
@@ -275,7 +281,7 @@ It compares the label counts with `tests/baseline/november_2026.json`, checks th
 ## Layout
 
 ```
-config/settings.yaml      radius, review band, day rule, calibration, discovery
+config/settings.yaml      radius, review band, day rule, Ganit staff locations, calibration, discovery
 master/                   office tables and project aliases, plus archive/
 geofence/io.py            load, check columns, clean; read and write master tables
 geofence/geo.py           haversine distance, choosing the office a punch is judged against

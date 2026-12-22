@@ -113,7 +113,10 @@ def attendance(result: pipeline.Result, settings: Settings) -> list[dict]:
 
     group: "client" or "ganit". client: the client ("" for the Ganit office staff). base: their Location in
     the export, such as "Ganit Office Mumbai". checked: there is an office to measure them from (their
-    client's for client staff, any Ganit office for the Ganit office staff).
+    client's for client staff, any Ganit office for the Ganit office staff). section: "client", or for the
+    Ganit office staff "ganit_main" when their Location is one of settings ganit_staff.main_offices and
+    "ganit_other" otherwise. no_office: a Ganit office employee whose Location has no Ganit office
+    (ganit_staff.no_office): never checked, every day "unchecked", listed with its times and address.
 
     A day is "in" when it was at their office: Client office for client staff (and Ganit office when
     ganit_counts_as_present is set), Ganit office for the Ganit office staff. Remote, Review and a client
@@ -155,10 +158,15 @@ def attendance(result: pipeline.Result, settings: Settings) -> list[dict]:
             ]
             states = [day["state"] for day in day_list]
             client = _text(person.client) if group == classify.CLIENT_GROUP else None
+            base = _text(person.hrms_location) or ""
+            no_office = group == classify.GANIT_GROUP and settings.ganit_staff.has_no_office(base)
+            section = (classify.CLIENT_GROUP if group == classify.CLIENT_GROUP
+                       else "ganit_main" if settings.ganit_staff.is_main(base) else "ganit_other")
             people.append({
                 "number": _text(person.emp_no), "name": _text(person.name), "group": group,
-                "client": client or "", "base": _text(person.hrms_location) or "",
-                "checked": io.norm_key(client) in checked_clients if group == classify.CLIENT_GROUP else ganit_checked,
+                "client": client or "", "base": base, "section": section, "no_office": no_office,
+                "checked": io.norm_key(client) in checked_clients if group == classify.CLIENT_GROUP
+                           else ganit_checked and not no_office,
                 "days": len(day_list),
                 "inside": states.count("in"),
                 "outside": states.count("out"),

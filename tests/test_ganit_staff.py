@@ -158,8 +158,8 @@ def test_the_dashboard_has_both_groups_and_the_ganit_staff_days(week):
     result = pipeline.run(clockins, details, master(), Settings())
     people = {p["number"]: p for p in server.attendance(result, Settings())}
     assert [(p["group"], p["client"], p["base"]) for p in people.values()] == [
-        ("client", "Acme", "Ganit Office Mumbai"), ("ganit", "", "Ganit Office Pune"),
-        ("ganit", "", "Ganit Office Mumbai")]                          # Meera before Ravi: by name
+        ("client", "Acme", "Ganit Office Bengaluru"), ("ganit", "", "Ganit Office Pune"),
+        ("ganit", "", "Ganit Office Bengaluru")]                          # Meera before Ravi: by name
     counts = {n: (p["checked"], p["days"], p["inside"], p["outside"], p["unchecked"]) for n, p in people.items()}
     assert counts == {"G1": (True, 5, 5, 0, 0), "G7": (True, 1, 1, 0, 0), "G9": (True, 5, 3, 2, 0)}
     first = people["G9"]["day_list"][0]
@@ -222,7 +222,7 @@ def test_the_report_has_everyone_client_staff_first(week):
     book = load_workbook(stdlib_io.BytesIO(buffer.getvalue()))
     summary = [[c.value for c in row] for row in book["Summary"].iter_rows()]
     assert summary[1:] == [["Asha", "Client office", "Acme", 5, 5, 0, 0],
-                           ["Ravi", "Ganit office", "Ganit Office Mumbai", 5, 3, 2, 5],
+                           ["Ravi", "Ganit office", "Ganit Office Bengaluru", 5, 3, 2, 5],
                            ["Meera", "Ganit office", "Ganit Office Pune", 1, 1, 0, 1]]   # most outside first
     details_rows = [[c.value for c in row] for row in book["Clock-in details"].iter_rows()][1:]
     ravi = [row for row in details_rows if row[1] == "Ravi"]
@@ -249,3 +249,119 @@ def test_a_period_with_only_client_staff_has_no_ganit_rows(tmp_path):
     assert result.staff_summary.empty and result.staff_daily.empty
     assert [p["group"] for p in server.attendance(result, Settings())] == ["client"]
     assert result.clockins["works_at"].tolist() == ["Client office"]
+
+
+# ------------------------------------------------------------------ locations with no Ganit office, and the sections
+
+def test_the_ganit_staff_settings_have_defaults_and_match_any_case_and_spacing():
+    from geofence import GeofenceError
+    from geofence.settings import GanitStaff, describe, settings_from_dict
+
+    assert Settings().ganit_staff == GanitStaff(("Ganit Office Bengaluru", "Ganit Delhi NCR"), ("Ganit Office Mumbai",))
+    staff = settings_from_dict({"ganit_staff": {"main_offices": ["Ganit Office Pune"], "no_office": []}}).ganit_staff
+    assert staff == GanitStaff(("Ganit Office Pune",), ())
+    assert staff.is_main("  ganit   OFFICE pune ") and not staff.is_main("Ganit Office Bengaluru")
+    assert not staff.has_no_office("Ganit Office Mumbai")              # nobody is left unjudged
+    assert not Settings().ganit_staff.has_no_office(None) and not Settings().ganit_staff.is_main(float("nan"))
+    assert settings_from_dict({"ganit_staff": {"no_office": None}}).ganit_staff.no_office == ()
+    assert ("ganit_staff.main_offices", "Ganit Office Bengaluru, Ganit Delhi NCR") in describe(Settings())
+    for wrong in ({"no_office": "Ganit Office Mumbai"}, {"main_offices": [""]}, {"main_offices": [3]}):
+        with pytest.raises(GeofenceError, match="ganit_staff"):
+            settings_from_dict({"ganit_staff": wrong})
+    with pytest.raises(GeofenceError, match="unknown key"):
+        settings_from_dict({"ganit_staff": {"offices": []}})
+
+
+def test_staff_with_no_ganit_office_are_listed_never_judged():
+    punches = staff_punches([("G5", "2026-12-07 09:30", "In", MUMBAI), ("G5", "2026-12-08 09:30", "In", None),
+                             ("G9", "2026-12-07 09:30", "In", MUMBAI)])
+    out = classify.label_staff_punches(punches, GANIT, Settings(), unjudged={"G5"})
+    assert out["label"].tolist() == [SITE_UNKNOWN, SITE_UNKNOWN, GANIT_OFFICE]   # even at an office, or with no location
+    assert out["nearest_office"].iloc[:2].isna().all() and out["distance_m"].iloc[:2].isna().all()
+    assert [None if pd.isna(v) else v for v in out["ganit_office"]] == [None, None, "GANIT-MUM"]
+    staff = pd.DataFrame({"emp_no": ["G5", "G9", "G4"], "name": ["Kiran", "Ravi", "Uma"],
+                          "base": [" ganit office MUMBAI", "Ganit Office Pune", None]})
+    assert classify.no_office_staff(staff, Settings()) == {"G5"}
+    daily = classify.daily_status(out, Settings(), office=GANIT_OFFICE)
+    summary = classify.summarise_staff(daily, staff, GANIT, {"G5"}).set_index("emp_no")
+    assert pd.isna(summary.loc["G5", "pct_client"]) and summary.loc["G9", "pct_client"] == 1.0
+
+
+@pytest.fixture
+def mixed(tmp_path):
+    """Asha (client staff), Ravi (Ganit Office Bengaluru), Kiran (Ganit Office Mumbai: no office, but clocks in
+    at one), Uma (no Location) and Devi (Ganit Office Chennai)."""
+    rows = []
+    for day in (7, 8, 9):
+        stamp = f"{day:02d}-Dec-2026"
+        rows += [punch("G1", f"{stamp} 09:30:00", "In", CLIENT, name="Asha")]
+        rows += [punch("G9", f"{stamp} 10:00:00", "In", MUMBAI, name="Ravi"),
+                 punch("G9", f"{stamp} 18:00:00", "Out", MUMBAI, name="Ravi")]
+        kiran_in = punch("G5", f"{stamp} 10:00:00", "In", MUMBAI if day == 7 else FAR_AWAY, name="Kiran")
+        kiran_out = punch("G5", f"{stamp} 17:30:00", "Out", FAR_AWAY, name="Kiran")
+        kiran_in["Location"] = kiran_out["Location"] = "Ganit Office Mumbai"
+        rows += [kiran_in, kiran_out]
+    uma = punch("G4", "07-Dec-2026 10:00:00", "In", FAR_AWAY, name="Uma")
+    uma["Location"] = None
+    devi = punch("G3", "08-Dec-2026 10:00:00", "In", PUNE, name="Devi")
+    devi["Location"] = "Ganit Office Chennai"
+    rows += [uma, devi]
+    clockins = write_export(export_frame(rows), tmp_path / "clockins.xlsx", ("07-Dec-2026", "09-Dec-2026"))
+    details = write_xlsx(details_frame([("G1", "Asha", "Pune", "Acme")]), tmp_path / "details.xlsx")
+    master = write_masters(tmp_path / "master", client_sites=[site("ACME-01", "Acme", CLIENT)],
+                           ganit_sites=[site("GANIT-MUM", "Ganit", MUMBAI), site("GANIT-PUN", "Ganit", PUNE)])
+    return clockins, details, master
+
+
+def test_the_dashboard_answer_has_each_persons_section_and_no_office(mixed):
+    clockins, details, master = mixed
+    result = pipeline.run(clockins, details, master, Settings())
+    people = {p["number"]: p for p in server.attendance(result, Settings())}
+    assert {n: (p["group"], p["section"], p["no_office"]) for n, p in people.items()} == {
+        "G1": ("client", "client", False), "G3": ("ganit", "ganit_other", False),
+        "G5": ("ganit", "ganit_other", True), "G4": ("ganit", "ganit_other", False),
+        "G9": ("ganit", "ganit_main", False)}
+    counts = {n: (p["checked"], p["days"], p["inside"], p["outside"], p["unchecked"]) for n, p in people.items()}
+    assert counts["G5"] == (False, 3, 0, 0, 3)                  # listed: 3 days, never at or outside an office
+    assert counts["G9"] == (True, 3, 3, 0, 0) and counts["G3"] == (True, 1, 1, 0, 0) and counts["G4"] == (True, 1, 0, 1, 0)
+    first = people["G5"]["day_list"][0]
+    assert (first["state"], first["office"], first["distance_m"], first["ganit_office"]) == ("unchecked", None, None, None)
+    assert (first["in"], first["out"], first["address"]) == ("10:00", "17:30", "1 Test Road, Pune")
+
+
+def test_no_office_staff_change_nothing_for_anyone_else(mixed, tmp_path):
+    clockins, details, master = mixed
+    judged_all = Settings(ganit_staff=Settings().ganit_staff.__class__(no_office=()))
+    usual = pipeline.run(clockins, details, master, Settings())
+    every = pipeline.run(clockins, details, master, judged_all)
+    pd.testing.assert_frame_equal(usual.summary, every.summary)
+    pd.testing.assert_frame_equal(usual.daily, every.daily)
+    assert usual.day_counts == every.day_counts and usual.punch_counts == every.punch_counts
+    kiran = {p["number"]: p for p in server.attendance(every, judged_all)}["G5"]
+    assert (kiran["no_office"], kiran["checked"], kiran["inside"], kiran["outside"]) == (False, True, 1, 2)
+    others = lambda result, settings: [p for p in server.attendance(result, settings) if p["number"] != "G5"]  # noqa: E731
+    assert others(usual, Settings()) == others(every, judged_all)
+
+
+def test_the_report_lists_no_office_staff_without_judging_them(mixed):
+    from openpyxl import load_workbook
+
+    clockins, details, master = mixed
+    buffer = stdlib_io.BytesIO()
+    report.write_report(pipeline.run(clockins, details, master, Settings()), buffer)
+    book = load_workbook(stdlib_io.BytesIO(buffer.getvalue()))
+    summary = {row[0]: row for row in book["Summary"].iter_rows(values_only=True)}
+    assert summary["Kiran"] == ("Kiran", "Ganit office", "Ganit Office Mumbai (no Ganit office)", 3, None, None, 0)
+    assert summary["Ravi"] == ("Ravi", "Ganit office", "Ganit Office Bengaluru", 3, 3, 0, 0)
+    assert summary["Uma"][2:6] == ("Ganit office", 1, 0, 1)
+    sheet = book["Clock-in details"]
+    head = [cell.value for cell in sheet[1]]
+    rows = [dict(zip(head, (cell.value for cell in row))) for row in sheet.iter_rows(min_row=2)]
+    kiran = [row for row in rows if row["Employee name"] == "Kiran"]
+    assert {row["Clock-in counted as"] for row in kiran} == {"Clocked in (no Ganit office)"}
+    assert {row["Clocked in at"] for row in kiran} == {"No Ganit office"} and {row["Clocked out at"] for row in kiran} == {"No Ganit office"}
+    assert all(row["Distance from their office (km)"] is None and not row["Office measured from"] for row in kiran)
+    assert [row["Hours, clock-in to clock-out"].total_seconds() / 3600 for row in kiran] == [7.5] * 3
+    fills = {cell.fill.fgColor.rgb for row in sheet.iter_rows(min_row=2) if row[1].value == "Kiran"
+             for cell in row if head[cell.column - 1] == "Clock-in counted as"}
+    assert fills == {"00000000"}                                   # no colour: neither at nor outside

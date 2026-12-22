@@ -9,6 +9,10 @@ day_start: "04:00"             # punches before this belong to the previous work
 ganit_counts_as_present: false # true = a Ganit-office day counts in "% at client office"
 client_category: Client Office # Details rows with this Category are the client-deployed employees
 
+ganit_staff:                   # everyone in the export who is not client-deployed, by the export's Location
+  main_offices: ["Ganit Office Bengaluru", "Ganit Delhi NCR"]   # the dashboard's "Ganit Bangalore and Gurugram"; the rest are "Others"
+  no_office: ["Ganit Office Mumbai"]   # no Ganit office there: their clock-ins and clock-outs are listed, never judged
+
 calibration:
   window_m: 300                # punches this close to the anchor are used to check it
   min_punches: 10

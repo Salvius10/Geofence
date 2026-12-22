@@ -33,7 +33,7 @@ def punch(emp: str, when: str, status: str = "In", at: tuple[float, float] | Non
     """One export row. `when` is "02-Nov-2026 09:30:00". Coordinates are text, as in the real export."""
     row = dict.fromkeys(EXPORT_COLUMNS)
     row.update({
-        "Employee Number": emp, "Employee Name": name or f"Person {emp}", "Location": "Ganit Office Mumbai",
+        "Employee Number": emp, "Employee Name": name or f"Person {emp}", "Location": "Ganit Office Bengaluru",
         "Time Stamp": when, "Punch Status": status, "Address": address,
         "Latitude": None if at is None else repr(at[0]), "Longitude": None if at is None else repr(at[1]),
     })

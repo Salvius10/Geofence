@@ -105,18 +105,31 @@ def ganit_staff(punches: pd.DataFrame, employees: pd.DataFrame) -> pd.DataFrame:
     return staff[STAFF_COLUMNS].sort_values("name", key=lambda s: s.str.casefold(), kind="stable").reset_index(drop=True)
 
 
-def label_staff_punches(punches: pd.DataFrame, ganit_sites: pd.DataFrame, settings: Settings) -> pd.DataFrame:
+def no_office_staff(staff: pd.DataFrame, settings: Settings) -> set[str]:
+    """The Ganit office staff whose Location has no Ganit office (settings ganit_staff.no_office): their
+    clock-ins and clock-outs are listed, never judged."""
+    if staff.empty:
+        return set()
+    return set(staff.loc[staff["base"].map(settings.ganit_staff.has_no_office).astype(bool), "emp_no"])
+
+
+def label_staff_punches(punches: pd.DataFrame, ganit_sites: pd.DataFrame, settings: Settings,
+                        unjudged: set[str] | frozenset[str] = frozenset()) -> pd.DataFrame:
     """Give every punch of the Ganit office staff exactly one label, judged against the Ganit offices.
 
     Being inside any Ganit office counts: Ganit office. Up to review_band_m beyond the nearest office's edge:
     Review. Further: Remote. With no usable Ganit office every punch is Site unknown; a punch with no
     location is No location. nearest_office and distance_m are the Ganit office judged against;
     ganit_office is set when the punch is inside one.
+
+    unjudged: employee numbers of staff with no Ganit office (no_office_staff). Every punch of theirs is
+    Site unknown, with no office and no distance: it is listed, not judged.
     """
     out = punches.reset_index(drop=True).copy()
     n = len(out)
     lat = out["lat"].to_numpy(dtype=float)
     lon = out["lon"].to_numpy(dtype=float)
+    judge = ~out["emp_no"].isin(set(unjudged)).to_numpy(dtype=bool) if n else np.zeros(0, dtype=bool)
     located = ~np.isnan(lat) & ~np.isnan(lon)
 
     label = np.full(n, SITE_UNKNOWN, dtype=object)
@@ -124,8 +137,8 @@ def label_staff_punches(punches: pd.DataFrame, ganit_sites: pd.DataFrame, settin
     distance = np.full(n, np.nan)
     ganit_office = np.full(n, None, dtype=object)
     if len(ganit_sites):
-        label[~located] = NO_LOCATION
-        rows = np.flatnonzero(located)
+        label[~located & judge] = NO_LOCATION
+        rows = np.flatnonzero(located & judge)
         if len(rows):
             index, dist, excess = best_site(lat[rows], lon[rows], ganit_sites["lat"], ganit_sites["lon"],
                                             _radii(ganit_sites, settings))
@@ -259,10 +272,11 @@ def summarise(daily: pd.DataFrame, employees: pd.DataFrame, punches: pd.DataFram
     return out[SUMMARY_COLUMNS].reset_index(drop=True)
 
 
-def summarise_staff(daily: pd.DataFrame, staff: pd.DataFrame, ganit_sites: pd.DataFrame) -> pd.DataFrame:
+def summarise_staff(daily: pd.DataFrame, staff: pd.DataFrame, ganit_sites: pd.DataFrame,
+                    unjudged: set[str] | frozenset[str] = frozenset()) -> pd.DataFrame:
     """One row per Ganit office employee, with the columns of summarise. client and city are blank,
     hrms_location is their base, and pct_client is their Ganit-office days over days with punches,
-    blank when no Ganit office is usable."""
+    blank when no Ganit office is usable or they have none (unjudged)."""
     counts = daily.groupby(["emp_no", "status"]).size().unstack(fill_value=0)
     counts = counts.reindex(index=staff["emp_no"], columns=list(LABELS), fill_value=0)
     counts = counts.rename(columns=SUMMARY_DAY_COLUMNS)
@@ -270,7 +284,7 @@ def summarise_staff(daily: pd.DataFrame, staff: pd.DataFrame, ganit_sites: pd.Da
     out["client"] = None
     out["city"] = None
     out["days"] = out[list(SUMMARY_DAY_COLUMNS.values())].sum(axis=1)
-    measurable = (out["days"] > 0) & (len(ganit_sites) > 0)
+    measurable = (out["days"] > 0) & (len(ganit_sites) > 0) & ~out["emp_no"].isin(set(unjudged))
     out["pct_client"] = (out["ganit_days"] / out["days"].where(out["days"] > 0)).where(measurable)
     return out[SUMMARY_COLUMNS].reset_index(drop=True)
 
@@ -297,6 +311,8 @@ DETAIL_COLUMNS = ["emp_no", "name", "works_at", "client_office", "date", "weekda
 AT_OFFICE, OUTSIDE, UNPLACED, NOT_CHECKED = ("At client office", "Outside client office", "No location",
                                              "Not checked: no confirmed office")
 AT_GANIT, OUTSIDE_GANIT = "At Ganit office", "Outside Ganit office"
+# Ganit office staff whose Location has no Ganit office: listed, not judged.
+CLOCKED_NO_OFFICE, NO_GANIT_OFFICE = "Clocked in (no Ganit office)", "No Ganit office"
 COUNTED_AT = {AT_OFFICE, AT_GANIT}
 COUNTED_OUTSIDE = {OUTSIDE, OUTSIDE_GANIT}
 _DAY = pd.Timedelta(days=1)
@@ -369,8 +385,12 @@ def clockin_report(punches: pd.DataFrame, employees: pd.DataFrame, client_sites:
     client = employees["client"].fillna("").astype(str)
     client_checked = employees["client_key"].isin(set(client_sites["client_key"]))
     ganit_checked = len(ganit_sites) > 0
+    unjudged = no_office_staff(staff, settings)
+    no_office = staff["emp_no"].isin(unjudged)
     base = staff["base"].fillna("").astype(str).str.strip()
     base = base.where(base != "", WORKS_AT[GANIT_GROUP])
+    ganit_place = base if ganit_checked else base + " (no confirmed Ganit office)"
+    ganit_place = ganit_place.where(~no_office, base + " (no Ganit office)")
     people = pd.concat([
         pd.DataFrame({"emp_no": employees["emp_no"], "group": CLIENT_GROUP,
                       "shown": employees["name"].fillna(employees["emp_no"]).astype(str),
@@ -378,8 +398,8 @@ def clockin_report(punches: pd.DataFrame, employees: pd.DataFrame, client_sites:
                       "checked": client_checked}),
         pd.DataFrame({"emp_no": staff["emp_no"], "group": GANIT_GROUP,
                       "shown": staff["name"].fillna(staff["emp_no"]).astype(str),
-                      "client_office": base if ganit_checked else base + " (no confirmed Ganit office)",
-                      "checked": ganit_checked}),
+                      "client_office": ganit_place,
+                      "checked": ganit_checked & ~no_office}),
     ], ignore_index=True)
     shared = people["shown"].str.casefold().duplicated(keep=False)      # two people with one name: tell them apart
     people["name"] = people["shown"].where(~shared, people["shown"] + " (" + people["emp_no"].astype(str) + ")")
@@ -388,7 +408,10 @@ def clockin_report(punches: pd.DataFrame, employees: pd.DataFrame, client_sites:
     listed = people.set_index("emp_no")
     group_of = listed["group"].to_dict()
 
-    def counted(label, group: str) -> str:
+    def counted(row: dict, group: str) -> str:
+        if row["emp_no"] in unjudged:
+            return CLOCKED_NO_OFFICE
+        label = row["label"]
         present, away = rules[group]
         if label in present:
             return texts[group][0]
@@ -397,6 +420,8 @@ def clockin_report(punches: pd.DataFrame, employees: pd.DataFrame, client_sites:
         return UNPLACED if label == NO_LOCATION else NOT_CHECKED
 
     def where(row: dict, group: str) -> str:
+        if row["emp_no"] in unjudged:
+            return NO_GANIT_OFFICE
         label = row["label"]
         if label == CLIENT_OFFICE:
             return f"Client office, {name_of(client_names, row['nearest_office'])}".rstrip(", ")
@@ -433,7 +458,7 @@ def clockin_report(punches: pd.DataFrame, employees: pd.DataFrame, client_sites:
             "weekday": first["work_date"].strftime("%a"),
             "ts": first["ts"],
             "in_time": clock_in["ts"].strftime("%H:%M") if clock_in is not None else "",
-            "counted": counted(clock_in["label"], group) if clock_in is not None else "No clock-in before this clock-out",
+            "counted": counted(clock_in, group) if clock_in is not None else "No clock-in before this clock-out",
             "in_where": where(clock_in, group) if clock_in is not None else "",
             "in_address": text(clock_in["address"]) if clock_in is not None else "",
             "distance_km": None if distance is None else round(distance / 1000, 2),

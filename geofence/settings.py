@@ -35,6 +35,30 @@ class ExceptionRules:
     unlisted_min_punches: int = 3
 
 
+def location_key(value: object) -> str:
+    """Case- and spacing-insensitive key for an export Location such as "Ganit Office Mumbai"."""
+    if value is None or (isinstance(value, float) and value != value):      # blank or NaN: no location
+        return ""
+    return " ".join(str(value).split()).casefold()
+
+
+@dataclass(frozen=True)
+class GanitStaff:
+    """The Ganit office staff (everyone in the export who is not client-deployed), by their export Location."""
+    # The dashboard's "Ganit Bangalore and Gurugram"; every other Ganit location is under "Others".
+    main_offices: tuple[str, ...] = ("Ganit Office Bengaluru", "Ganit Delhi NCR")
+    # Locations with no Ganit office: their clock-ins and clock-outs are listed, never judged.
+    no_office: tuple[str, ...] = ("Ganit Office Mumbai",)
+
+    def is_main(self, location: object) -> bool:
+        key = location_key(location)
+        return bool(key) and key in {location_key(name) for name in self.main_offices}
+
+    def has_no_office(self, location: object) -> bool:
+        key = location_key(location)
+        return bool(key) and key in {location_key(name) for name in self.no_office}
+
+
 @dataclass(frozen=True)
 class Settings:
     radius_m: float = 500
@@ -49,9 +73,11 @@ class Settings:
     calibration: Calibration = field(default_factory=Calibration)
     discovery: Discovery = field(default_factory=Discovery)
     exceptions: ExceptionRules = field(default_factory=ExceptionRules)
+    ganit_staff: GanitStaff = field(default_factory=GanitStaff)
 
 
-_SECTIONS = {"calibration": Calibration, "discovery": Discovery, "exceptions": ExceptionRules}
+_SECTIONS = {"calibration": Calibration, "discovery": Discovery, "exceptions": ExceptionRules,
+             "ganit_staff": GanitStaff}
 
 
 def parse_hhmm(value: object, key: str) -> time:
@@ -112,6 +138,12 @@ def _validate(s: Settings) -> None:
 
     _positive(s.exceptions.unlisted_min_punches, "exceptions.unlisted_min_punches", whole=True)
 
+    for key in ("main_offices", "no_office"):
+        names = getattr(s.ganit_staff, key)
+        if not isinstance(names, tuple) or not all(isinstance(name, str) and name.strip() for name in names):
+            raise GeofenceError(f'settings: ganit_staff.{key} must be a list of Locations as the export writes them, '
+                                f'like ["Ganit Office Mumbai"]. Found: {names!r}.')
+
 
 def settings_from_dict(raw: dict | None) -> Settings:
     raw = dict(raw or {})
@@ -126,6 +158,12 @@ def settings_from_dict(raw: dict | None) -> Settings:
             section = dict(value)
             if key == "discovery" and isinstance(section.get("in_window"), list):
                 section["in_window"] = tuple(section["in_window"])
+            if key == "ganit_staff":
+                for name in ("main_offices", "no_office"):
+                    if isinstance(section.get(name), list):
+                        section[name] = tuple(section[name])
+                    elif section.get(name) is None and name in section:     # an empty "no_office:" line
+                        section[name] = ()
             values[key] = cls(**section)
         else:
             values[key] = value
@@ -156,7 +194,7 @@ def describe(s: Settings) -> list[tuple[str, str]]:
             for sub in fields(value):
                 sub_value = getattr(value, sub.name)
                 if isinstance(sub_value, tuple):
-                    sub_value = " to ".join(sub_value)
+                    sub_value = ", ".join(sub_value) if f.name == "ganit_staff" else " to ".join(sub_value)
                 pairs.append((f"{f.name}.{sub.name}", str(sub_value)))
         else:
             pairs.append((f.name, str(value)))

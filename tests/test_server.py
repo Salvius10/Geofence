@@ -134,9 +134,9 @@ def test_a_run_answers_with_every_day_of_every_person_and_the_excel_report(app):
                       "G3": (False, 1, 0, 0, 1),                    # Kite's only office is not confirmed
                       "X9": (True, 3, 0, 3, 0)}                     # 20 km from the Ganit office, 3 days
     assert (people["G2"]["name"], people["G2"]["client"], people["G2"]["base"]) == ("Bala", "Acme",
-                                                                                     "Ganit Office Mumbai")
+                                                                                     "Ganit Office Bengaluru")
     assert (people["X9"]["name"], people["X9"]["client"], people["X9"]["base"]) == ("Person X9", "",
-                                                                                     "Ganit Office Mumbai")
+                                                                                     "Ganit Office Bengaluru")
     visit = people["X9"]["day_list"][0]
     assert (visit["state"], visit["office"], visit["distance_m"], visit["ganit_office"]) == ("out", "GANIT-A",
                                                                                             20000, None)
@@ -170,7 +170,7 @@ def test_a_run_answers_with_every_day_of_every_person_and_the_excel_report(app):
         "Employee name", "Works at", "Client or Ganit office", "Total clock-ins", "Clock-ins at their office",
         "Clock-ins outside their office"]
     assert [cell.value for cell in book["Summary"][2]][:6] == ["Bala", "Client office", "Acme", 6, 1, 4]
-    assert [cell.value for cell in book["Summary"][6]][:6] == ["Person X9", "Ganit office", "Ganit Office Mumbai",
+    assert [cell.value for cell in book["Summary"][6]][:6] == ["Person X9", "Ganit office", "Ganit Office Bengaluru",
                                                                3, 0, 3]
     assert book["Clock-in details"].max_row == 1 + 12 + 3      # a row per clock-in of Asha, Bala, Chitra and X9
 

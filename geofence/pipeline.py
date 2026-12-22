@@ -186,7 +186,8 @@ def _label_staff(prep: Prepared, settings: Settings, ganit_sites: pd.DataFrame):
     staff = classify.ganit_staff(prep.punches, prep.employees)
     mine = prep.punches[prep.punches["emp_no"].isin(set(staff["emp_no"]))].reset_index(names="source_row")
     mine = mine.merge(staff[["emp_no", "name"]], on="emp_no", how="left")
-    labelled = classify.label_staff_punches(mine, ganit_sites, settings)
+    # staff with no Ganit office (settings ganit_staff.no_office) are listed, not judged
+    labelled = classify.label_staff_punches(mine, ganit_sites, settings, classify.no_office_staff(staff, settings))
     daily = classify.daily_status(labelled, settings, office=GANIT_OFFICE)
     return staff, labelled, daily
 
@@ -207,7 +208,7 @@ def evaluate(prep: Prepared, settings: Settings, include_candidates: bool = Fals
 
     summary = classify.summarise(daily, prep.employees, labelled, client_sites, settings)
     staff, staff_labelled, staff_daily = _label_staff(prep, settings, ganit_sites)
-    staff_summary = classify.summarise_staff(staff_daily, staff, ganit_sites)
+    staff_summary = classify.summarise_staff(staff_daily, staff, ganit_sites, classify.no_office_staff(staff, settings))
     everyone = pd.concat([labelled.assign(group=classify.CLIENT_GROUP),
                           staff_labelled.assign(group=classify.GANIT_GROUP)], ignore_index=True)
     clockins, clockin_details = classify.clockin_report(everyone, prep.employees, client_sites, settings,

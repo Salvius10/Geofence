@@ -237,7 +237,7 @@ def test_the_report_is_a_summary_and_every_clock_in(month):
     assert dev[3:] == [0, 0, 0, 0]                                          # Dev has no punches at all
     assert chitra[3:] == [1, None, None, 1]                                 # Kite has no verified office
     # X9 is in the export but not in Details: Ganit office staff, judged against the Ganit offices
-    assert visitor == ["Person X9", "Ganit office", "Ganit Office Mumbai", 3, 0, 3, 3]
+    assert visitor == ["Person X9", "Ganit office", "Ganit Office Bengaluru", 3, 0, 3, 3]
     assert len(summary) == 6
 
     details = _rows(book["Clock-in details"])
@@ -262,7 +262,7 @@ def test_the_report_is_a_summary_and_every_clock_in(month):
     assert rows[5][13:15] == ["00:10 (next day)", "Away from the client office"] and _hm(rows[5][16]) == (5, 10)
     assert not rows[0][13] and rows[0][16] is None                         # no clock-out that day
     visits = [row for row in details[1:] if row[1] == "Person X9"]
-    assert [row[2:4] for row in visits] == [["Ganit office", "Ganit Office Mumbai"]] * 3
+    assert [row[2:4] for row in visits] == [["Ganit office", "Ganit Office Bengaluru"]] * 3
     assert [row[7] for row in visits] == ["Outside Ganit office"] * 3
     assert [row[8] for row in visits] == ["Away from the Ganit offices"] * 3
     assert [row[11] for row in visits] == ["GANIT-A"] * 3 and visits[0][10] == 20.0   # 20 km from the Ganit office
