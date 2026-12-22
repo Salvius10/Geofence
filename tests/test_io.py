@@ -6,7 +6,7 @@ import pytest
 
 from geofence import GeofenceError, io
 from geofence.settings import Settings, load_settings, settings_from_dict
-from helpers import OFFICE, details_frame, export_frame, punch, site, write_xlsx
+from helpers import OFFICE, details_frame, export_frame, punch, site, write_export, write_xlsx
 
 SETTINGS = Settings()
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,7 +74,14 @@ def test_a_missing_column_stops_with_a_clear_message(tmp_path):
 
 def test_a_changed_timestamp_format_stops_the_run(tmp_path):
     with pytest.raises(GeofenceError, match="Time Stamp"):
-        load(tmp_path, [punch("G100", "2026-11-02 09:30:00", at=OFFICE)])
+        load(tmp_path, [punch("G100", "11/02/2026 09:30", at=OFFICE)])     # month first: could be read wrongly
+
+
+def test_a_time_stamp_excel_holds_as_a_date_is_read(tmp_path):
+    frame = export_frame([punch("G100", "02-Nov-2026 09:30:00", at=OFFICE)])
+    frame["Time Stamp"] = pd.to_datetime(frame["Time Stamp"], format="%d-%b-%Y %H:%M:%S")   # a real date cell
+    punches, _ = io.load_clockins(write_xlsx(frame, tmp_path / "export.xlsx"))
+    assert punches["ts"].tolist() == [pd.Timestamp("2026-11-02 09:30:00")]
 
 
 def test_an_unknown_punch_status_stops_the_run(tmp_path):
@@ -218,3 +225,62 @@ def test_settings_override_only_what_they_name():
     assert settings.radius_m == 300
     assert settings.calibration.min_shift_m == 25
     assert settings.calibration.window_m == Settings().calibration.window_m
+
+
+# ------------------------------------------- the heading row, wherever it is
+
+def test_an_export_with_title_lines_over_the_headings_is_read(tmp_path):
+    frame = export_frame([punch("G100", "02-Dec-2026 09:30:00", at=OFFICE),
+                          punch("G100", "02-Dec-2026 18:30:00", "Out", at=OFFICE)])
+    punches, stats = io.load_clockins(write_export(frame, tmp_path / "export.xlsx", ("01-Dec-2026", "21-Dec-2026")))
+    assert punches["punch"].tolist() == ["In", "Out"] and stats["rows_read"] == 4   # 2 punches, a blank, the footer
+    assert stats["non_punch_rows"] == 2
+    assert stats["title"] == ["Ganit Business Solutions Private Limited", "Remote clock-ins - 01-Dec-2026 To 21-Dec-2026"]
+    assert stats["title_period"] == (pd.Timestamp("2026-12-01"), pd.Timestamp("2026-12-21"))
+
+
+def test_the_headings_are_found_on_any_of_the_first_rows(tmp_path):
+    frame = export_frame([punch("G100", "02-Dec-2026 09:30:00", at=OFFICE)])
+    above = ["Company", "Remote clock-ins", "Run by HR", "", "Note: times are IST"]
+    punches, stats = io.load_clockins(write_export(frame, tmp_path / "export.xlsx", None, above))
+    assert len(punches) == 1 and stats["title_period"] is None
+    assert stats["title"] == ["Company", "Remote clock-ins", "Run by HR", "Note: times are IST"]
+
+
+def test_a_file_with_no_heading_row_says_what_it_looked_for(tmp_path):
+    rows = [["Ganit Business Solutions Private Limited"], ["Nothing to see"]] + [[f"row {n}"] for n in range(30)]
+    path = tmp_path / "wrong.xlsx"
+    pd.DataFrame(rows).to_excel(path, index=False, header=False)
+    with pytest.raises(GeofenceError, match="no heading row found in the first 20 rows") as err:
+        io.load_clockins(path)
+    assert "Employee Number" in str(err.value) and "Time Stamp" in str(err.value)
+
+
+def test_details_with_title_lines_over_the_headings_is_read(tmp_path):
+    frame = details_frame([("G1", "Asha", "Pune", "Acme")])
+    path = tmp_path / "details.xlsx"
+    rows = [["Ganit Business Solutions Private Limited"] + [None] * (len(frame.columns) - 1),
+            ["Employee details"] + [None] * (len(frame.columns) - 1), list(frame.columns)]
+    rows += frame.astype(object).where(frame.notna(), None).values.tolist()
+    pd.DataFrame(rows).to_excel(path, index=False, header=False)
+    people, _ = io.load_details(path, {}, Settings())
+    assert people["emp_no"].tolist() == ["G1"] and people["client"].tolist() == ["Acme"]
+
+
+@pytest.mark.parametrize("line, start, end", [
+    ("Remote clock-ins - 01-Dec-2026 To 21-Dec-2026", "2026-12-01", "2026-12-21"),
+    ("Remote clock-ins - 7-Dec-2026 to 13-Dec-2026", "2026-12-07", "2026-12-13"),
+    ("Remote clock-ins - 01-December-2026 To 05-December-2026", "2026-12-01", "2026-12-05"),
+    ("Remote clock-ins 28 Nov 2026 - 4 Dec 2026", "2026-11-28", "2026-12-04"),
+    ("From 01/12/2026 to 05/12/2026", "2026-12-01", "2026-12-05"),
+    ("2026-12-01 to 2026-12-07", "2026-12-01", "2026-12-07"),
+])
+def test_the_dates_in_a_title_line_are_read(line, start, end):
+    assert io.period_from_title(["Ganit Business Solutions Private Limited", line]) == (
+        pd.Timestamp(start), pd.Timestamp(end))
+
+
+@pytest.mark.parametrize("line", ["Ganit Business Solutions Private Limited", "Remote clock-ins",
+                                  "Remote clock-ins - 21-Dec-2026 To 01-Dec-2026", "Remote clock-ins - 31-Feb-2026 To 03-Mar-2026"])
+def test_a_title_line_without_a_proper_date_range_gives_none(line):
+    assert io.period_from_title([line]) is None

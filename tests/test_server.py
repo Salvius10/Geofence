@@ -15,7 +15,7 @@ from openpyxl import load_workbook
 import server
 from geofence import SITE_UNKNOWN
 from geofence import io as gio
-from helpers import OFFICE
+from helpers import OFFICE, read_export, write_export
 
 CONFIG = server.ROOT / "config" / "settings.yaml"
 _open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
@@ -118,7 +118,8 @@ def test_a_run_answers_with_every_day_of_every_person_and_the_excel_report(app):
     base, clockins, details, _ = app
     status, _, body = upload(base, {"clockins": clockins, "details": details})
     assert status == 200
-    assert (body["month"], body["months"], body["preview"]) == ("2026-11", ["2026-11"], False)
+    assert (body["month"], body["months"], body["preview"]) == ("", [], False)       # one period: nothing to pick
+    assert body["period"] == {"start": "2026-11-01", "end": "2026-11-30", "label": "November 2026"}
     assert (body["radius_m"], body["day_rule"]) == (500, "first_in")
     assert body["day_counts"]["Client office"] == 5 and body["day_counts"]["Review"] == 3
     assert "tables" not in body                                     # the sheets stay in the Excel report
@@ -191,13 +192,30 @@ def test_ganit_office_days_are_outside_unless_the_setting_counts_them(app, tmp_p
 
 def test_a_second_month_is_offered_only_when_the_export_really_covers_it(app, tmp_path):
     base, clockins, details, _ = app
-    frame = pd.read_excel(clockins, dtype=str)
+    frame = read_export(clockins)
     october = frame[frame["Time Stamp"].str.contains("-Nov-", na=False)].copy()
     october["Time Stamp"] = october["Time Stamp"].str.replace("-Nov-", "-Oct-")
-    both = tmp_path / "two months.xlsx"
-    pd.concat([frame, october]).to_excel(both, index=False)
-    status, _, body = upload(base, {"clockins": both, "details": details}, month="2026-10")
-    assert status == 200 and body["month"] == "2026-10" and body["months"] == ["2026-10", "2026-11"]
+    both = write_export(pd.concat([frame, october]), tmp_path / "two months.xlsx", ("01-Oct-2026", "30-Nov-2026"))
+    status, _, body = upload(base, {"clockins": both, "details": details})
+    assert status == 200 and body["months"] == ["2026-10", "2026-11"]          # two months: one at a time
+    assert body["month"] == "2026-10" and body["period"]["label"] == "October 2026"   # a tie: the first
+    status, _, body = upload(base, {"clockins": both, "details": details}, month="2026-11")
+    assert status == 200 and body["month"] == "2026-11" and body["period"] == {
+        "start": "2026-11-01", "end": "2026-11-30", "label": "November 2026"}
+
+
+def test_a_weekly_export_with_title_lines_answers_for_that_week(app, tmp_path):
+    base, clockins, details, _ = app
+    frame = read_export(clockins)
+    week = frame[frame["Time Stamp"].str.contains("0[2-6]-Nov-2026", na=False, regex=True)]
+    weekly = write_export(week, tmp_path / "week.xlsx", ("02-Nov-2026", "06-Nov-2026"))
+    status, _, body = upload(base, {"clockins": weekly, "details": details})
+    assert status == 200 and (body["month"], body["months"]) == ("", [])
+    assert body["period"] == {"start": "2026-11-02", "end": "2026-11-06", "label": "2–6 November 2026"}
+    assert body["report_name"] == "report_2026-11-02_to_2026-11-06.xlsx"
+    asha = next(person for person in body["people"] if person["number"] == "G1")
+    assert [day["date"] for day in asha["day_list"]] == [f"2026-11-0{n}" for n in (2, 3, 4, 5, 6)]
+    assert (asha["days"], asha["inside"]) == (5, 5)
 
 
 def test_a_preview_run_is_marked_as_one(app):
@@ -211,7 +229,7 @@ def test_a_preview_run_is_marked_as_one(app):
 def test_a_changed_export_gives_the_reason_instead_of_a_report(app, tmp_path):
     base, clockins, details, _ = app
     broken = tmp_path / "broken.xlsx"
-    pd.read_excel(clockins, dtype=str).drop(columns=["Latitude"]).to_excel(broken, index=False)
+    read_export(clockins).drop(columns=["Latitude"]).to_excel(broken, index=False)
     status, _, body = upload(base, {"clockins": broken, "details": details})
     assert status == 400 and "Latitude" in body["error"] and "people" not in body
 

@@ -33,7 +33,9 @@ import pandas as pd
 from geofence import GANIT_OFFICE, NO_LOCATION, GeofenceError, classify, io, pipeline, report
 from geofence.settings import Settings, load_settings
 
-ROOT = Path(__file__).resolve().parent
+# In the packaged app (desktop.py, built with PyInstaller) the pages and the default settings are unpacked here.
+FROZEN = bool(getattr(sys, "frozen", False))
+ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 WEB = ROOT / "web"
 APP_NAME = "client-office-attendance"
 DEFAULT_PORT = 8765
@@ -70,7 +72,12 @@ class Upload:
 
 
 def code_stamp() -> str:
-    """Changes whenever one of the program's own files is changed on disk."""
+    """Changes whenever one of the program's own files is changed on disk.
+
+    The packaged app has no source files: a new version is a new executable.
+    """
+    if FROZEN:
+        return f"app.{Path(sys.executable).stat().st_mtime_ns}"
     files = [ROOT / "server.py", *sorted((ROOT / "geofence").glob("*.py"))]
     return ".".join(str(path.stat().st_mtime_ns) for path in files)
 
@@ -146,7 +153,8 @@ def attendance(result: pipeline.Result, settings: Settings) -> list[dict]:
 
 
 def run_month(app: App, clockins: Upload, details: Upload, month: str | None, preview: bool) -> dict:
-    """Label one month from two uploaded workbooks. Returns who was outside, and the Excel report."""
+    """Label the period an uploaded export covers (a week, a month, ...) and answer with every employee's days
+    and the Excel report. month ("YYYY-MM") picks one month of an export longer than a month."""
     started = time.perf_counter()
     with app.lock:
         settings = load_settings(app.config)
@@ -159,11 +167,12 @@ def run_month(app: App, clockins: Upload, details: Upload, month: str | None, pr
         workbook = stdlib_io.BytesIO()
         report.write_report(result, workbook)
         stamp = master_stamp(app.master)
-    print(f"Checked {result.month}{' (unconfirmed offices included)' if preview else ''} "
+    print(f"Checked {result.start:%d-%b-%Y} to {result.end:%d-%b-%Y}{' (unconfirmed offices included)' if preview else ''} "
           f"in {time.perf_counter() - started:.1f} s")
     return {
-        "month": result.month,
-        "months": result.months,
+        "period": {"start": f"{result.start:%Y-%m-%d}", "end": f"{result.end:%Y-%m-%d}", "label": result.label},
+        "month": result.month or "",          # the month picked from a long export; "" for one period
+        "months": result.months,              # a long export's months, to pick another one
         "preview": result.preview,
         "radius_m": settings.radius_m,
         "day_rule": settings.day_rule,
@@ -449,6 +458,8 @@ def _warm_up() -> None:
 
 
 _LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# The packaged app has no console: a console program it runs must not flash a black window.
+_NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 
 
 def _running_copy(url: str) -> dict | None:
@@ -467,7 +478,7 @@ def _listening_pid(port: int) -> int | None:
         return None
     try:
         lines = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True,
-                               timeout=15).stdout.splitlines()
+                               timeout=15, **_NO_WINDOW).stdout.splitlines()
     except (OSError, subprocess.SubprocessError):
         return None
     for line in lines:
@@ -492,7 +503,7 @@ def _stop_running_copy(url: str, port: int) -> bool:
         pid = _listening_pid(port)
         if pid is None or pid == os.getpid():
             return False
-        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=15)
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=15, **_NO_WINDOW)
     for _ in range(40):                             # up to 10 s for the port to be given back
         if _running_copy(url) is None:
             return True

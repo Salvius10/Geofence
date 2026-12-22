@@ -399,8 +399,8 @@ th[aria-sort="descending"] .sort::after { border-top-color: currentColor; margin
 .rate__pct { text-align: right; font-weight: 500; font-variant-numeric: tabular-nums; }
 .rate__days { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
-/* day by day: one square a day of the month */
-.strip { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 2px; }
+/* day by day: one square a day of the period. A short period (a week) keeps its squares at most 3rem wide. */
+.strip { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 3rem)); gap: 2px; }
 .cell { height: 18px; border-radius: 3px; background: var(--empty); }
 .cell[data-weekend] { background: var(--empty-weekend); }
 .cell.is-in, .legend .is-in { background: var(--in); }
@@ -416,6 +416,12 @@ th[aria-sort="descending"] .sort::after { border-top-color: currentColor; margin
 .strip--head { container-type: inline-size; }
 .strip--head span { font-size: 11px; line-height: 1; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
 .strip--head span[data-weekend] { opacity: .55; }
+/* the month names over the numbers, when the period runs into another month */
+.strip--months { margin-bottom: 4px; }
+.strip--months span {
+  overflow: hidden; padding-left: 1px; border-left: 1px solid var(--line-strong);
+  font-size: 11px; line-height: 1.2; font-weight: 500; color: var(--muted); white-space: nowrap;
+}
 @container (max-width: 560px) {
   .strip--head span:not([data-tick]) { visibility: hidden; }
 }

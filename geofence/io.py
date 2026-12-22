@@ -8,6 +8,7 @@ quietly producing wrong labels.
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +23,11 @@ from . import GeofenceError
 from .settings import Settings
 
 TIMESTAMP_FORMAT = "%d-%b-%Y %H:%M:%S"
+# A Time Stamp cell that Excel holds as a real date and time reaches the code in this form.
+TIMESTAMP_FORMAT_EXCEL = "%Y-%m-%d %H:%M:%S"
+# The heading row of an export or Details file is looked for in this many rows from the top: an HRMS
+# export can start with a company name and a title line ("Remote clock-ins - 01-Dec-2026 To 21-Dec-2026").
+HEADING_SEARCH_ROWS = 20
 
 # Header in the HRMS export -> name used in the code.
 CLOCKIN_COLUMNS = {
@@ -89,16 +95,84 @@ def _first_line(value: object) -> object:
 
 # -------------------------------------------------------------- reading sheets
 
-def read_sheet(source, label: str) -> pd.DataFrame:
-    """First sheet of a workbook with every cell as text. `source` is a path or a file-like object."""
+def read_sheet(source, label: str, header: int | None = 0) -> pd.DataFrame:
+    """First sheet of a workbook with every cell as text. `source` is a path or a file-like object.
+
+    header=None reads every row as data, for finding the heading row (read_table).
+    """
     if isinstance(source, (str, Path)) and not Path(source).is_file():
         raise GeofenceError(f"{label}: file not found: {source}")
     try:
-        return pd.read_excel(source, dtype=str, engine="openpyxl")
+        return pd.read_excel(source, dtype=str, engine="openpyxl", header=header)
     except PermissionError as exc:
         raise GeofenceError(f"{label}: the file is locked. Close it in Excel and try again.") from exc
     except Exception as exc:  # openpyxl raises many types for a corrupt or non-xlsx file
         raise GeofenceError(f"{label}: could not be read as an .xlsx workbook ({exc}).") from exc
+
+
+def _row_texts(row: pd.Series) -> list[str]:
+    return [" ".join(str(v).split()) for v in row if isinstance(v, str) and str(v).strip()]
+
+
+def read_table(source, label: str, wanted: list[str]) -> tuple[pd.DataFrame, list[str]]:
+    """The table on the first sheet, wherever its heading row is, and the lines of text above it.
+
+    The heading row is the first of the top HEADING_SEARCH_ROWS rows that holds
+    every name in `wanted` (in any order, case and spacing ignored). When no
+    row holds all of them, the row holding most of them is used, so the error
+    about the missing columns names what the file has instead.
+    """
+    raw = read_sheet(source, label, header=None)
+    keys = {norm_key(name) for name in wanted}
+    best, best_hits = None, 0
+    for index in range(min(HEADING_SEARCH_ROWS, len(raw))):
+        hits = len(keys & {norm_key(text) for text in _row_texts(raw.iloc[index])})
+        if hits > best_hits:
+            best, best_hits = index, hits
+        if hits == len(keys):
+            break
+    if best is None or best_hits < min(2, len(keys)):
+        raise GeofenceError(
+            f"{label}: no heading row found in the first {HEADING_SEARCH_ROWS} rows. "
+            f"Looked for a row with the columns {', '.join(wanted)}. "
+            "Check that this is the right file."
+        )
+    names, seen = [], {}
+    for position, value in enumerate(raw.iloc[best]):
+        name = " ".join(str(value).split()) if isinstance(value, str) and str(value).strip() else f"Unnamed: {position}"
+        count = seen.get(norm_key(name), 0)
+        seen[norm_key(name)] = count + 1
+        names.append(name if count == 0 else f"{name}.{count}")     # a repeated heading keeps both columns apart
+    table = raw.iloc[best + 1:].reset_index(drop=True)
+    table.columns = names
+    above = [" ".join(texts) for texts in (_row_texts(raw.iloc[i]) for i in range(best)) if texts]
+    return table, above
+
+
+# "Remote clock-ins - 01-Dec-2026 To 21-Dec-2026": the dates an export covers, as its title line gives them.
+_DATE = r"\d{1,2}[- ][A-Za-z]{3,9}[- ]\d{4}|\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}-\d{2}-\d{2}"
+_PERIOD = re.compile(rf"({_DATE})\s*(?:to|till|until|through|-|–|—)\s*({_DATE})", re.IGNORECASE)
+_DATE_FORMATS = ("%d-%b-%Y", "%d-%B-%Y", "%d/%m/%Y", "%d.%m.%Y", "%d-%m-%Y", "%Y-%m-%d")
+
+
+def _title_date(text: str) -> pd.Timestamp | None:
+    text = re.sub(r"[ ]+", "-", text.strip())
+    for form in _DATE_FORMATS:
+        try:
+            return pd.Timestamp(datetime.strptime(text, form))
+        except ValueError:
+            continue
+    return None
+
+
+def period_from_title(lines: list[str]) -> tuple[pd.Timestamp, pd.Timestamp] | None:
+    """(first day, last day) from the first title line that names a date range, or None."""
+    for line in lines:
+        for found in _PERIOD.finditer(line):
+            start, end = _title_date(found.group(1)), _title_date(found.group(2))
+            if start is not None and end is not None and start <= end:
+                return start, end
+    return None
 
 
 def _pick_columns(raw: pd.DataFrame, wanted: dict[str, str], label: str,
@@ -126,7 +200,8 @@ def load_clockins(source, label: str = "Clock-ins export") -> tuple[pd.DataFrame
     Returns (punches, stats). punches has emp_no, emp_name, hrms_location, ts
     (naive, IST as exported), punch ("In"/"Out"), lat, lon, address.
     """
-    df = _pick_columns(read_sheet(source, label), CLOCKIN_COLUMNS, label)
+    table, above = read_table(source, label, list(CLOCKIN_COLUMNS))
+    df = _pick_columns(table, CLOCKIN_COLUMNS, label)
     rows_read = len(df)
 
     for col in ("emp_no", "emp_name", "hrms_location", "ts_raw", "punch", "lat", "lon"):
@@ -141,6 +216,7 @@ def load_clockins(source, label: str = "Clock-ins export") -> tuple[pd.DataFrame
     df["emp_no"] = df["emp_no"].str.upper()
 
     ts = pd.to_datetime(df["ts_raw"], format=TIMESTAMP_FORMAT, errors="coerce")
+    ts = ts.fillna(pd.to_datetime(df["ts_raw"], format=TIMESTAMP_FORMAT_EXCEL, errors="coerce"))
     if ts.isna().any():
         examples = ", ".join(repr(v) for v in df.loc[ts.isna(), "ts_raw"].head(3))
         raise GeofenceError(
@@ -178,6 +254,8 @@ def load_clockins(source, label: str = "Clock-ins export") -> tuple[pd.DataFrame
         "punches": len(df),
         "punches_without_location": int(df["lat"].isna().sum()),
         "employees": int(df["emp_no"].nunique()),
+        "title": above,                                    # the lines above the heading row, if any
+        "title_period": period_from_title(above),          # the dates the title line says the export covers
     }
     columns = ["emp_no", "emp_name", "hrms_location", "ts", "punch", "lat", "lon", "address"]
     return df[columns], stats
@@ -192,7 +270,7 @@ def load_details(source, aliases: dict[str, str], settings: Settings,
     `aliases` maps norm_key(project name) -> client. Projects without an alias
     are their own client.
     """
-    df = _pick_columns(read_sheet(source, label), DETAILS_COLUMNS, label, DETAILS_OPTIONAL)
+    df = _pick_columns(read_table(source, label, list(DETAILS_COLUMNS))[0], DETAILS_COLUMNS, label, DETAILS_OPTIONAL)
     for col in ("emp_no", "name", "city", "project", "category"):
         df[col] = clean_text(df[col])
     df = df[df["emp_no"].notna()].copy()

@@ -41,7 +41,52 @@ py -3.11 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 ```
 
-## Run a month
+## Share the app (Windows and Mac)
+
+Other people get a ready-to-run app: they unzip it and double-click it. They need no Python, no commands and no internet, and it runs on their computer only. Each zip has a `READ ME FIRST.txt` with the steps, including the one-time security prompt (the app is not signed with a paid certificate).
+
+| Zip | For | Built on |
+|---|---|---|
+| `Client-office-attendance-<version>-Windows.zip` | Windows 10 and 11, 64-bit | Windows |
+| `Client-office-attendance-<version>-Mac-Apple-silicon.zip` | Macs with an M1 or later chip, macOS 12 or later | GitHub (a Mac) |
+| `Client-office-attendance-<version>-Mac-Intel.zip` | Macs with an Intel processor, macOS 12 or later | GitHub (a Mac) |
+
+**The Windows zip, built here.** Once, set up the build environment:
+
+```
+py -3.11 -m venv .build-venv
+.build-venv\Scripts\python -m pip install -r packaging\requirements-build.txt
+```
+
+Then for each version:
+
+```
+.build-venv\Scripts\python packaging\build.py --seed master
+```
+
+It builds the app, checks it end to end (`packaging/smoke_test.py`: the libraries, a first start, a 5-day export with title lines, the report, a second start, saving an office table, stopping) and writes the zip to `dist\`. `--seed master` packs your office tables in: they fill a new user's tables on the first start. Without it the app starts with empty tables. **A zip built with `--seed` holds the office tables, so share it only with people who may see them.**
+
+**The Mac zips, built on GitHub.** A Mac app can only be built on a Mac. On GitHub, open **Actions**, then **Build the apps**, then **Run workflow** (or push a tag such as `v1.0.1`). It builds and checks all three zips, each on its own system, and puts them on the run's page under **Artifacts** for 30 days. These are built from git, which has no office tables, so they start empty: send the person your three office tables and they bring them in with **Import office tables…** in the app's window.
+
+**Where the app keeps its data.** Office tables, their archive and a log (`app.log`) are kept per user, so a newer version keeps them:
+
+- Windows: `%APPDATA%\Client-office attendance`
+- Mac: `~/Library/Application Support/Client-office attendance`
+
+A `settings.yaml` put in that folder overrides the packed settings. The app's small window has **Open in browser**, **Stop**, **Import office tables…** and **Open the folder**. Closing it stops the app. If the app is started again while it runs, the browser opens the running copy, and a newer version takes the older one's place.
+
+**A new version.** Raise `__version__` in `geofence/__init__.py`, build again and share the new zips.
+
+## Run a week or a month
+
+**The files**
+
+- The clock-ins export can be used as the HRMS writes it. Its column headings are found on any of its first 20 rows, so title lines above them (the company name, "Remote clock-ins - 01-Dec-2026 To 21-Dec-2026") are fine, and so is the "Generated on" line at the end. The same goes for Details.
+- The export can cover any dates: a week, a fortnight, part of a month or a whole month, also across a month's end (28 November to 4 December is one period).
+  - The dates come from the title line when it names them. Without a title line they run from the day of the first punch to the last working day with punches.
+  - A punch outside those dates is left out. That is usually a clock-out just after midnight on the first day, which closes a working day before the export starts.
+  - An export longer than a month is looked at one calendar month at a time: the month with the most punches first, the others from a Month list.
+
 
 **Command line**
 
@@ -49,11 +94,11 @@ py -3.11 -m venv .venv
 .venv\Scripts\python run.py --clockins "C:\path\Remote clock-ins.xlsx" --details "C:\path\Details.xlsx" --month 2026-11
 ```
 
-The report is written next to the clock-ins file as `report_2026-11.xlsx`.
+The report is written next to the clock-ins file as `report_2026-11.xlsx` for a whole month, or with its dates, such as `report_2026-12-07_to_2026-12-11.xlsx` for a week.
 
 | Option | What it does |
 |---|---|
-| `--month YYYY-MM` | Month to report. Default: the month with the most punches in the export |
+| `--month YYYY-MM` | Month to report from an export longer than a month. Default: the whole export when it covers a month or less, else the month with the most punches |
 | `--out FOLDER` | Where to write the report. Default: the folder of the clock-ins file |
 | `--preview` | Also use `candidate` offices |
 | `--radius-m 300` | Override the default radius for this run |
@@ -73,7 +118,7 @@ The **Dashboard** shows, for every client-deployed employee, **how many of the d
 
 - Two figures beside the heading: the employees, and the client offices. The client offices figure opens a list of the clients, each with its confirmed offices and its number of employees. Choosing one shows only that client.
 - **By client**: each client's share of days at the client office, lowest first. Choosing a client shows only its people; choosing it again shows everyone.
-- **Employees**: one row per person, lowest share first. *At the client office* is the share, and the days at the client office out of the days clocked in. The squares are the days of the month: green at the client office, orange outside, grey no clock-in (weekends lighter). Point at a square for that day's place and times.
+- **Employees**: one row per person, lowest share first. *At the client office* is the share, and the days at the client office out of the days clocked in. The squares are the days the export covers (a week shows five or seven, a month its thirty or so): green at the client office, orange outside, grey no clock-in (weekends lighter). Point at a square for that day's place and times.
 - Open a row (the name) for every day the person clocked in: the date, the first clock-in, the last clock-out, where they were, and how far that was from the client office. A clock-out after midnight and before 04:00 closes the day before.
 - The filters above the figures (client, find an employee) apply to everything below them. The column headings sort the list.
 - A day counts as at the client office when the first clock-in is within 500 m (the radius) of one of the client's confirmed offices. Days at a Ganit office and in the Review band count as outside.
@@ -93,7 +138,7 @@ The **Offices** page lists the client offices and the Ganit offices, one line ea
 - If the office tables are changed in Excel while the app is open, coming back to the browser checks the dashboard again.
 - `project_aliases.xlsx` is edited in Excel.
 
-If the export covers more than one month, a month list appears next to the filters. Otherwise the month with the most punches is used.
+The heading names the dates the export covers, such as *Attendance, 7–11 December 2026* or *Attendance, November 2026*. If the export covers more than a month, a Month list appears next to the filters.
 
 The pages are plain files in `web/` (`index.html`, `app.css`, `app.js`, `favicon.svg`) and follow the light or dark setting of the computer. They load nothing from the internet, so the text is set in the Windows font. They need `server.py` running to read the Excel files, so opening `index.html` directly from the folder shows a note and nothing else.
 
@@ -193,11 +238,11 @@ Label cells in the working sheets are tinted: blue for Client office, aqua for G
 
 All numbers above are in `config/settings.yaml`. Changing a setting needs no code change.
 
-## Monthly runbook
+## Runbook
 
-1. Export the month's remote clock-ins from the HRMS.
+1. Export the week's or the month's remote clock-ins from the HRMS. The file can go in as it is.
 2. Update Details for anyone who joined, left or changed client.
-3. Run `run.py`, or double-click `run_app.bat` and choose the two files.
+3. Run `run.py`, or double-click `run_app.bat` (or the packaged app) and choose the two files.
 4. Read the list on the page, or the **Summary** sheet of the report. Fix Details or the office tables where needed and run again.
 5. Share the report. To check the tool itself, run `run.py --all-sheets` and go through **Exceptions** and **Proposed anchor updates**.
 
@@ -205,7 +250,7 @@ All numbers above are in `config/settings.yaml`. Changing a setting needs no cod
 
 - Location history is personal data. Keep the export, Details and the reports on this machine and limit who can open them.
 - The report is written next to the clock-ins file, not into this project. **If "no cloud" is a hard rule, keep those files, and ideally this project, outside OneDrive or any other synced folder.**
-- `.gitignore` keeps exports, reports and the office tables out of git. The office tables are excluded because an unverified candidate can turn out to be someone's home.
+- `.gitignore` keeps exports, reports, the office tables and the built zips out of git. The office tables are excluded because an unverified candidate can turn out to be someone's home.
 - The app listens on `127.0.0.1` only, so other computers on the network cannot reach it. It refuses requests that come from another website, its pages load nothing from the internet (no fonts, scripts or map tiles), and it sends no usage statistics.
 - The export has no GPS accuracy column, so a weak fix cannot be told from a good one, and a fake-GPS app cannot be detected. That is what the Review band and the median anchors are for.
 
@@ -239,6 +284,9 @@ geofence/pipeline.py      the whole run, shared by run.py and server.py
 geofence/report.py        Excel writer
 run.py                    command line
 server.py, run_app.bat    local web app (Python standard library only) and its launcher
+desktop.py                the packaged app's start: server, browser, its small window, its own data folder
+packaging/                build.py, the PyInstaller recipe, smoke_test.py, icons, READ ME FIRST files
+.github/workflows/        build-apps.yml: builds and checks the Windows and Mac zips on GitHub
 web/                      the pages: index.html, app.css, app.js, favicon.svg
 tests/                    pytest suite
 ```

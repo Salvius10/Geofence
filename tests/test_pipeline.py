@@ -8,7 +8,8 @@ import pytest
 import run as cli
 from geofence import CLIENT_OFFICE, LABELS, REMOTE, REVIEW, SITE_UNKNOWN, GeofenceError, checks, pipeline, report
 from geofence.settings import Settings
-from helpers import OFFICE, details_frame, export_frame, punch, site, write_masters, write_xlsx
+from helpers import (OFFICE, details_frame, export_frame, punch, read_export, site, write_export, write_masters,
+                     write_xlsx)
 
 SETTINGS = Settings()
 
@@ -20,13 +21,16 @@ def run(files, **kwargs):
 
 def test_every_punch_and_every_employee_day_gets_exactly_one_status(month):
     result = run(month)
-    assert result.month == "2026-11"
+    assert (result.start, result.end, result.label) == (pd.Timestamp("2026-11-01"), pd.Timestamp("2026-11-30"),
+                                                        "November 2026")   # the dates in the export's title
+    assert result.month is None and result.months == []
     assert result.punches["label"].isin(LABELS).all()
     assert result.daily["status"].isin(LABELS).all()
     assert not result.daily.duplicated(["emp_no", "work_date"]).any()
     days = result.punches.groupby(["emp_no", "work_date"]).ngroups
     assert len(result.daily) == days == sum(result.day_counts.values())
     assert sum(result.punch_counts.values()) == len(result.punches) == 19   # the December punch is left out
+    assert result.run_info.set_index("item").loc["Punches outside the period, left out", "value"] == 1
 
 
 def test_the_expected_days_come_out(month):
@@ -100,12 +104,98 @@ def test_an_employee_at_another_clients_office_is_reported(tmp_path):
 
 
 def test_month_can_be_chosen_and_an_empty_month_is_an_error(month):
-    december = run(month, month="2026-12")
-    assert len(december.punches) == 1
-    with pytest.raises(GeofenceError, match="no punches for 2026-10"):
-        run(month, month="2026-10")
+    november = run(month, month="2026-11")
+    assert len(november.punches) == 19 and november.label == "November 2026"
+    with pytest.raises(GeofenceError, match="no punches for 2026-12. It covers November 2026"):
+        run(month, month="2026-12")                       # the export's title says it covers November only
     with pytest.raises(GeofenceError, match="must look like"):
         run(month, month="Nov-2026")
+
+
+# ------------------------------------------------- the dates an export covers
+
+def _export(tmp_path, stamps, covers=None, above=None, name="export.xlsx"):
+    """An export of Asha (G1, Acme) clocking in at the office at each "DD-Mon-YYYY HH:MM:SS"."""
+    rows = [punch("G1", stamp, "In", OFFICE) for stamp in stamps]
+    frame = export_frame(rows)
+    if covers is None and above is None:
+        return write_xlsx(frame, tmp_path / name)                         # headings on row 1, no title
+    return write_export(frame, tmp_path / name, covers, above)
+
+
+def _days(result):
+    return [f"{day:%d-%b}" for day in sorted(result.daily["work_date"].unique())]
+
+
+def test_a_weekly_export_is_looked_at_as_that_week(month, tmp_path):
+    _, details, master = month
+    week = [f"{day:02d}-Dec-2026 09:30:00" for day in (7, 8, 9, 10, 11)]
+    result = pipeline.run(_export(tmp_path, week, ("07-Dec-2026", "11-Dec-2026")), details, master, SETTINGS)
+    assert (result.start, result.end) == (pd.Timestamp("2026-12-07"), pd.Timestamp("2026-12-11"))
+    assert result.label == "7–11 December 2026" and result.months == [] and result.month is None
+    assert _days(result) == ["07-Dec", "08-Dec", "09-Dec", "10-Dec", "11-Dec"]
+    assert result.report_name == "report_2026-12-07_to_2026-12-11.xlsx"
+    asha = result.clockins.set_index("name").loc["Asha"]
+    assert (asha["clockins"], asha["inside"], asha["outside"]) == (5, 5, 0)
+
+
+def test_a_week_that_runs_into_the_next_month_stays_one_period(month, tmp_path):
+    _, details, master = month
+    stamps = ["27-Nov-2026 09:30:00", "30-Nov-2026 09:30:00", "01-Dec-2026 09:30:00", "02-Dec-2026 09:30:00",
+              "03-Dec-2026 09:30:00", "04-Dec-2026 09:30:00"]
+    result = pipeline.run(_export(tmp_path, stamps, ("28-Nov-2026", "04-Dec-2026")), details, master, SETTINGS)
+    assert result.label == "28 November – 4 December 2026" and result.months == []
+    assert _days(result) == ["30-Nov", "01-Dec", "02-Dec", "03-Dec", "04-Dec"]    # 27 Nov is before the title's dates
+    assert result.run_info.set_index("item").loc["Punches outside the period, left out", "value"] == 1
+
+
+def test_an_export_without_a_title_covers_the_days_of_its_punches(month, tmp_path):
+    _, details, master = month
+    stamps = ["01-Dec-2026 00:20:00",                       # a clock-in just after midnight: the day before
+              "01-Dec-2026 09:30:00", "02-Dec-2026 09:30:00", "21-Dec-2026 09:30:00", "22-Dec-2026 01:30:00"]
+    result = pipeline.run(_export(tmp_path, stamps), details, master, SETTINGS)
+    assert (result.start, result.end, result.label) == (pd.Timestamp("2026-12-01"), pd.Timestamp("2026-12-21"),
+                                                        "1–21 December 2026")
+    assert _days(result) == ["01-Dec", "02-Dec", "21-Dec"]          # 22 Dec 01:30 belongs to the 21st
+    assert result.run_info.set_index("item").loc["Punches outside the period, left out", "value"] == 1
+
+
+def test_the_title_can_sit_over_more_lines_and_the_headings_further_down(month, tmp_path):
+    _, details, master = month
+    above = ["Ganit Business Solutions Private Limited", "Remote clock-ins - 01-Dec-2026 To 05-Dec-2026",
+             "Downloaded by HR"]                                        # the headings on row 4
+    result = pipeline.run(_export(tmp_path, ["02-Dec-2026 09:30:00"], above=above), details, master, SETTINGS)
+    assert result.label == "1–5 December 2026" and _days(result) == ["02-Dec"]
+
+
+def test_an_export_longer_than_a_month_is_looked_at_one_month_at_a_time(month, tmp_path):
+    _, details, master = month
+    stamps = [f"{day:02d}-Nov-2026 09:30:00" for day in (2, 3)] + [f"{day:02d}-Dec-2026 09:30:00" for day in (1, 2, 3)]
+    export = _export(tmp_path, stamps, ("01-Nov-2026", "31-Dec-2026"))
+    result = pipeline.run(export, details, master, SETTINGS)
+    assert result.months == ["2026-11", "2026-12"] and result.month == "2026-12"   # the month with most punches
+    assert result.label == "December 2026" and result.report_name == "report_2026-12.xlsx"
+    november = pipeline.run(export, details, master, SETTINGS, month="2026-11")
+    assert november.label == "November 2026" and _days(november) == ["02-Nov", "03-Nov"]
+
+
+def test_a_title_whose_dates_hold_no_punch_is_an_error(month, tmp_path):
+    _, details, master = month
+    export = _export(tmp_path, ["02-Nov-2026 09:30:00"], ("01-Dec-2026", "07-Dec-2026"))
+    with pytest.raises(GeofenceError, match="says it covers 1–7 December 2026, but none of its punches"):
+        pipeline.run(export, details, master, SETTINGS)
+
+
+@pytest.mark.parametrize("start, end, label", [
+    ("2026-11-01", "2026-11-30", "November 2026"),
+    ("2026-12-01", "2026-12-21", "1–21 December 2026"),
+    ("2026-12-07", "2026-12-07", "7 December 2026"),
+    ("2026-11-28", "2026-12-04", "28 November – 4 December 2026"),
+    ("2026-12-28", "2027-01-03", "28 December 2026 – 3 January 2027"),
+    ("2026-02-01", "2026-02-28", "February 2026"),
+])
+def test_a_period_is_named_as_people_say_it(start, end, label):
+    assert pipeline.period_label(pd.Timestamp(start), pd.Timestamp(end)) == label
 
 
 def test_radius_check_counts_days_that_change(month):
@@ -226,7 +316,7 @@ def test_command_line_writes_the_report_next_to_the_export(month, capsys):
 
 def test_command_line_fails_loudly_on_a_changed_export(month, capsys):
     clockins, details, master = month
-    broken = write_xlsx(pd.read_excel(clockins, dtype=str).drop(columns=["Longitude"]), clockins.parent / "broken.xlsx")
+    broken = write_xlsx(read_export(clockins).drop(columns=["Longitude"]), clockins.parent / "broken.xlsx")
     code = cli.main(["--clockins", str(broken), "--details", str(details), "--master", str(master)])
     assert code == 1
     assert "Longitude" in capsys.readouterr().err

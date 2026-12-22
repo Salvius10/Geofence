@@ -200,14 +200,28 @@
     return state.view.client ? people.filter((person) => person.client === state.view.client) : people;
   }
 
-  function monthDays(month) {
-    const [year, number] = month.split('-').map(Number);
-    const count = new Date(year, number, 0).getDate();
-    return Array.from({ length: count }, (_, index) => {
-      const day = index + 1;
-      const weekday = new Date(year, number - 1, day).getDay();
-      return { day, iso: `${month}-${String(day).padStart(2, '0')}`, weekend: weekday === 0 || weekday === 6 };
+  /* Every day of the period the export covers: a week, a few weeks or a month, across a month's end too.
+     Counted in UTC, so no clock change can skip or repeat a day. */
+  function periodDays({ start, end }) {
+    const utc = (iso) => { const [y, m, d] = iso.split('-').map(Number); return Date.UTC(y, m - 1, d); };
+    const days = [];
+    for (let time = utc(start); time <= utc(end); time += 86400000) {
+      const date = new Date(time);
+      const weekday = date.getUTCDay();
+      days.push({ day: date.getUTCDate(), month: date.getUTCMonth(), iso: date.toISOString().slice(0, 10),
+        weekend: weekday === 0 || weekday === 6 });
+    }
+    return days;
+  }
+
+  /* Where each month starts among the days, when the period has more than one: [{ name, from, to }]. */
+  function periodMonths(days) {
+    const months = [];
+    days.forEach((day, index) => {
+      if (index === 0 || day.day === 1) months.push({ name: MONTHS[day.month].slice(0, 3), from: index + 1, to: index + 2 });
+      else months[months.length - 1].to = index + 2;
     });
+    return months.length > 1 ? months : [];
   }
 
   // ---------------------------------------------------------------- drawing
@@ -243,7 +257,9 @@
     button.disabled = state.busy;
     button.querySelector('[data-label]').textContent = state.busy ? 'Checking…' : 'Show attendance';
     $('#check-status').textContent = state.formNote;
-    $('#title').textContent = state.result ? `Attendance, ${monthTitle(state.result.month)}` : 'Attendance';
+    // A word joiner keeps "1–21" together, so a narrow screen breaks the title between words, not inside the dates.
+    $('#title').textContent = state.result
+      ? `Attendance, ${state.result.period.label.replace(/(\d)–(\d)/g, '$1–\u2060$2')}` : 'Attendance';
     const folded = Boolean(state.result) && !state.showForm;
     $('#check-form').hidden = folded;
     $('#files-line').hidden = !folded;
@@ -400,7 +416,8 @@
     list = list.slice().sort((a, b) => order(SORTS[sort](a), SORTS[sort](b), dir)
       || (a.name || '').localeCompare(b.name || ''));
 
-    const days = monthDays(state.result.month);
+    const days = periodDays(state.result.period);
+    const months = periodMonths(days);
     const hasUnchecked = state.result.people.some((person) => person.unchecked > 0);
     const legend = h('div', { class: 'legend', 'aria-hidden': 'true' },
       h('span', {}, h('i', { class: 'is-in' }), `At the client office (within ${distance(state.result.radius_m)})`),
@@ -434,9 +451,11 @@
         sortHead('rate', 'At the client office', 'c-rate'),
         h('th', { scope: 'col', class: 'c-days' },
           h('span', { class: 'visually-hidden', text: 'Day by day' }),
+          months.length > 0 && h('div', { class: 'strip strip--months', style: `--n: ${days.length}`, 'aria-hidden': 'true' },
+            months.map((month) => h('span', { text: month.name, style: `grid-column: ${month.from} / ${month.to}` }))),
           h('div', { class: 'strip strip--head', style: `--n: ${days.length}`, 'aria-hidden': 'true' },
-            days.map((day) => h('span', { text: String(day.day), 'data-weekend': day.weekend || null,
-              'data-tick': day.day === 1 || day.day % 5 === 0 || null })))))),
+            days.map((day, index) => h('span', { text: String(day.day), 'data-weekend': day.weekend || null,
+              'data-tick': days.length <= 10 || index === 0 || day.day === 1 || day.day % 5 === 0 || null })))))),
       h('tbody', {}, list.flatMap((person) => personRows(person, days))));
     table.addEventListener('pointerover', (event) => {
       const cell = event.target.closest('.cell');

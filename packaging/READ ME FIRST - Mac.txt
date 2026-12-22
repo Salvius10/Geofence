@@ -1,0 +1,63 @@
+CLIENT-OFFICE ATTENDANCE (Mac, macOS 12 Monterey or later)
+
+The app runs on this computer only. It needs no internet, and nothing you open in it leaves this computer.
+
+
+WHICH VERSION
+
+Apple menu > About This Mac:
+  - "Chip: Apple M1" (or M2, M3, M4 ...)  use the "Mac-Apple-silicon" version
+  - "Processor: ... Intel ..."              use the "Mac-Intel" version
+
+
+START THE APP
+
+1. Double-click the zip file to unpack it (Safari may already have done this).
+
+2. Drag "Client-office attendance" into your Applications folder.
+
+3. Double-click it. The first time only, macOS says it could not check the app
+   for malicious software, because the app is not signed with a paid Apple certificate:
+     - Click "Done" (not "Move to Trash").
+     - Open System Settings > Privacy & Security, scroll down to the message about
+       "Client-office attendance", click "Open Anyway", and confirm with your password.
+     - On macOS 14 or older you can instead right-click the app, choose "Open", then "Open".
+
+   Or, in Terminal, once:
+       xattr -dr com.apple.quarantine "/Applications/Client-office attendance.app"
+
+4. The app opens in your browser, and a small window says it is running.
+   Keep that window open while you work. Close it, click Stop, or press Cmd-Q to stop the app.
+
+
+USE IT
+
+Choose the remote clock-ins export and the Details file, then click "Show attendance".
+The files can go in exactly as the HRMS gives them, for a week or for a month.
+
+
+OFFICE TABLES
+
+The client offices are kept in your own folder for the app, so they stay when you
+install a newer version. Add, confirm or change offices on the Offices page of the app.
+
+To use a colleague's offices: ask them for their three office tables
+(client_sites.xlsx, ganit_sites.xlsx and project_aliases.xlsx, from "Open the folder"
+in their app's window), click "Import office tables..." in your app's window, and
+choose them. The tables they replace are kept in the archive folder.
+
+"Open the folder" shows where they are kept:
+    ~/Library/Application Support/Client-office attendance/master
+
+
+A NEWER VERSION
+
+Unpack the new zip and drag it into Applications, replacing the old one. Your office
+tables stay.
+
+
+IF SOMETHING GOES WRONG
+
+The app writes what it does to app.log in
+~/Library/Application Support/Client-office attendance. Send that file along when you
+ask for help.

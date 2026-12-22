@@ -1,0 +1,102 @@
+# Builds the packaged app for Windows, Mac with Apple silicon and Mac with Intel, each on its own system,
+# and checks each end to end before it is kept. Run it from the Actions tab ("Build the apps", "Run workflow"),
+# or push a tag such as v1.0.1. The zips are on the run's page under Artifacts, for 30 days.
+#
+# The office tables are not in git, so these builds start with empty tables: people bring theirs in with
+# "Import office tables..." in the app's window. Synthetic files only: no employee data is used here.
+
+name: Build the apps
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+          - name: Mac-Apple-silicon
+            os: macos-15
+            wheels: macosx_12_0_arm64        # libraries built for macOS 12, the app's minimum
+          - name: Mac-Intel
+            os: macos-15-intel
+            wheels: macosx_12_0_x86_64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Python 3.11 (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Python 3.11 from python.org (Mac; runs on macOS 11 and later, with its own Tcl/Tk)
+        if: runner.os == 'macOS'
+        run: |
+          curl -sSfL -o python.pkg https://www.python.org/ftp/python/3.11.9/python-3.11.9-macos11.pkg
+          sudo installer -pkg python.pkg -target /
+          rm python.pkg
+
+      - name: Build environment
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            python -m venv .build-venv
+            echo "PY=.build-venv/Scripts/python.exe" >> "$GITHUB_ENV"
+          else
+            /Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11 -m venv .build-venv
+            echo "PY=.build-venv/bin/python" >> "$GITHUB_ENV"
+          fi
+
+      - name: Libraries
+        run: |
+          "$PY" -m pip install --upgrade pip
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            "$PY" -m pip install -r packaging/requirements-build.txt
+          else
+            # pip would pick the builds for the runner's newer macOS; take the ones for the app's minimum
+            "$PY" -m pip download --only-binary=:all: --platform "${{ matrix.wheels }}" --python-version 3.11 \
+              --implementation cp --abi cp311 -d wheels -r packaging/requirements-build.txt
+            "$PY" -m pip install --no-index --find-links wheels -r packaging/requirements-build.txt
+          fi
+          "$PY" -c "import tkinter, platform; print('Python', platform.python_version(), platform.machine(), 'Tcl/Tk', tkinter.Tcl().eval('info patchlevel'))"
+
+      - name: Tests
+        run: '"$PY" -m pytest -q'
+
+      - name: Build and check the app
+        run: '"$PY" packaging/build.py --headless'
+
+      - name: Unpack the zip as a person would, and check it again with its window
+        run: |
+          mkdir unpacked
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            powershell -NoProfile -Command "Expand-Archive -Path (Get-Item dist/*.zip) -DestinationPath unpacked"
+            "$PY" packaging/smoke_test.py "unpacked/Client-office attendance"
+          else
+            ditto -x -k dist/*.zip unpacked
+            codesign --verify --deep --strict "unpacked/Client-office attendance/Client-office attendance.app"
+            "$PY" packaging/smoke_test.py "unpacked/Client-office attendance/Client-office attendance.app"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Client-office-attendance-${{ matrix.name }}
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0              # already a zip

@@ -18,11 +18,31 @@ from .settings import Settings, describe, parse_hhmm
 MAP_CHECKABLE = (CLIENT_OFFICE, GANIT_OFFICE, REVIEW, REMOTE)
 
 
+# An export covering this many days or fewer is one period, whatever months it touches (a week, a
+# fortnight, part of a month or a whole one). A longer export is looked at one calendar month at a time.
+ONE_PERIOD_DAYS = 31
+
+
+def period_label(start: pd.Timestamp, end: pd.Timestamp) -> str:
+    """"November 2026" for a whole month, else "1–21 December 2026" or "28 November – 4 December 2026"."""
+    if start.day == 1 and end == start + pd.offsets.MonthEnd(0):
+        return f"{start:%B %Y}"
+    if start == end:
+        return f"{start.day} {start:%B %Y}"
+    if (start.year, start.month) == (end.year, end.month):
+        return f"{start.day}–{end.day} {end:%B %Y}"
+    if start.year == end.year:
+        return f"{start.day} {start:%B} – {end.day} {end:%B %Y}"
+    return f"{start.day} {start:%B %Y} – {end.day} {end:%B %Y}"
+
+
 @dataclass
 class Prepared:
     """Cleaned inputs. Labelling can be repeated on this with different settings."""
-    month: str
-    punches: pd.DataFrame        # every employee's punches in the month, with work_date
+    month: str | None            # "YYYY-MM" when a long export is looked at one month at a time, else None
+    start: pd.Timestamp          # the first and last working day looked at
+    end: pd.Timestamp
+    punches: pd.DataFrame        # every employee's punches on those days, with work_date
     employees: pd.DataFrame      # client-deployed employees from Details
     client_sites: pd.DataFrame   # every row of client_sites.xlsx, validated
     ganit_sites: pd.DataFrame
@@ -34,7 +54,9 @@ class Prepared:
 
 @dataclass
 class Result:
-    month: str
+    month: str | None            # the month chosen from a long export, else None
+    start: pd.Timestamp          # the first and last working day of the period
+    end: pd.Timestamp
     preview: bool
     clockins: pd.DataFrame          # the report: one row per employee, clock-ins and hours at and outside the office
     clockin_details: pd.DataFrame   # the report: every clock-in with its clock-out, where and how long
@@ -51,13 +73,19 @@ class Result:
     offices_used: int
     radius_check: pd.DataFrame | None = None   # optional sheets, filled in on request
     validation: pd.DataFrame | None = None
-    months: list[str] = field(default_factory=list)   # months the export covers, for choosing another one
+    months: list[str] = field(default_factory=list)   # a long export's months, for choosing another one
     client_offices: pd.DataFrame = field(default_factory=pd.DataFrame)   # the offices the labels were measured from
     ganit_offices: pd.DataFrame = field(default_factory=pd.DataFrame)
 
     @property
+    def label(self) -> str:
+        return period_label(self.start, self.end)
+
+    @property
     def report_name(self) -> str:
-        return f"report_{self.month}{'_PREVIEW' if self.preview else ''}.xlsx"
+        whole_month = self.start.day == 1 and self.end == self.start + pd.offsets.MonthEnd(0)
+        dates = f"{self.start:%Y-%m}" if whole_month else f"{self.start:%Y-%m-%d}_to_{self.end:%Y-%m-%d}"
+        return f"report_{dates}{'_PREVIEW' if self.preview else ''}.xlsx"
 
 
 def _source_name(source, given: str | None) -> str:
@@ -70,10 +98,16 @@ def _source_name(source, given: str | None) -> str:
 
 def prepare(clockins, details, master_dir: str | Path, settings: Settings, month: str | None = None,
             clockins_name: str | None = None, details_name: str | None = None) -> Prepared:
-    """Load everything and keep the punches of one month.
+    """Load everything and keep the punches of the period looked at.
 
-    clockins / details: a path or an open file. month: "YYYY-MM"; when omitted,
-    the month with the most punches in the export.
+    The period is the dates the export covers: those its title line names
+    ("Remote clock-ins - 01-Dec-2026 To 21-Dec-2026"), or else from the day of
+    its first punch to its last working day. Up to ONE_PERIOD_DAYS days it is looked at
+    whole, so a weekly export gives a week. A longer export is looked at one
+    calendar month at a time: `month` ("YYYY-MM"), or the month with the most
+    punches. `month` also narrows a short export to that month.
+
+    clockins / details: a path or an open file.
     """
     master_dir = Path(master_dir)
     aliases = io.load_aliases(master_dir / io.MASTER_FILES["project_aliases"])
@@ -83,29 +117,51 @@ def prepare(clockins, details, master_dir: str | Path, settings: Settings, month
     employees, details_info = io.load_details(details, aliases, settings)
 
     # A punch before day_start belongs to the previous working day.
-    start = parse_hhmm(settings.day_start, "day_start")
-    shifted = punches["ts"] - pd.Timedelta(hours=start.hour, minutes=start.minute)
+    day_start = parse_hhmm(settings.day_start, "day_start")
+    shifted = punches["ts"] - pd.Timedelta(hours=day_start.hour, minutes=day_start.minute)
     punches["work_date"] = shifted.dt.normalize()
-    months = punches["work_date"].dt.strftime("%Y-%m")
+    work = punches["work_date"]
 
-    if month is None:
-        month = months.mode().iloc[0]
-    elif not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
-        raise GeofenceError(f"The month must look like 2026-11. Found: {month!r}.")
-    in_month = months == month
-    if not in_month.any():
+    # The dates the export covers: its title's, or the calendar days of its punches. A clock-out just after
+    # midnight on the first day closes the day before, which the export does not cover, so it is left out.
+    titled = stats["title_period"]
+    if titled:
+        start, end = titled
+    else:
+        start = punches["ts"].min().normalize()
+        end = max(work.max(), start)
+    covered = work.between(start, end)
+    if not covered.any():
         raise GeofenceError(
-            f"The clock-ins export has no punches for {month}. "
-            f"It covers {punches['ts'].min():%d-%b-%Y} to {punches['ts'].max():%d-%b-%Y}."
+            f"The clock-ins export says it covers {period_label(start, end)}, but none of its punches fall on "
+            f"those dates. They run from {punches['ts'].min():%d-%b-%Y} to {punches['ts'].max():%d-%b-%Y}."
+            if titled else "The clock-ins export has no punch on a working day it covers."
         )
-    stats["outside_month"] = int((~in_month).sum())
-    # A few punches just before midnight on the 1st do not make the export "cover" the month before.
-    share = months.value_counts(normalize=True)
-    stats["months"] = sorted(m for m, part in share.items() if part >= 0.10 or m == month)
-    punches = punches[in_month].reset_index(drop=True)
+    covers = period_label(start, end)
+    in_months = work[covered].dt.strftime("%Y-%m")
+    long = (end - start).days + 1 > ONE_PERIOD_DAYS
+
+    # One period, or one month of a long export.
+    if month is not None and not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
+        raise GeofenceError(f"The month must look like 2026-11. Found: {month!r}.")
+    if month is None and long:
+        month = in_months.value_counts().sort_index(kind="stable").idxmax()   # the month with the most punches
+    if month is not None:
+        first = pd.Timestamp(f"{month}-01")
+        start, end = max(start, first), min(end, first + pd.offsets.MonthEnd(0))
+        if start > end or not work.between(start, end).any():
+            raise GeofenceError(
+                f"The clock-ins export has no punches for {month}. "
+                f"It covers {covers}."
+            )
+    kept = work.between(start, end)
+    stats["outside_period"] = int((~kept).sum())
+    stats["months"] = sorted(set(in_months)) if long else []
+    punches = punches[kept].reset_index(drop=True)
 
     return Prepared(
-        month=month, punches=punches, employees=employees, client_sites=client_sites, ganit_sites=ganit_sites,
+        month=month, start=start, end=end,
+        punches=punches, employees=employees, client_sites=client_sites, ganit_sites=ganit_sites,
         stats=stats, details_info=details_info,
         clockins_name=_source_name(clockins, clockins_name), details_name=_source_name(details, details_name),
     )
@@ -146,7 +202,8 @@ def evaluate(prep: Prepared, settings: Settings, include_candidates: bool = Fals
                                          settings, prep.details_info["duplicates"])
 
     result = Result(
-        month=prep.month, preview=include_candidates, clockins=clockins, clockin_details=clockin_details,
+        month=prep.month, start=prep.start, end=prep.end,
+        preview=include_candidates, clockins=clockins, clockin_details=clockin_details,
         summary=summary, daily=daily, punches=labelled,
         exceptions=exceptions, site_health=health, proposed=proposed, candidates=candidates,
         run_info=pd.DataFrame(), punch_counts=_counts(labelled["label"]), day_counts=_counts(daily["status"]),
@@ -206,7 +263,8 @@ def _run_info(prep: Prepared, settings: Settings, result: Result, statuses: tupl
     elif result.offices_used == 0:
         rows.append(("NOTE", f"No client office is marked verified yet, so every punch is {SITE_UNKNOWN}."))
     rows += [
-        ("Month", prep.month),
+        ("Period", period_label(prep.start, prep.end)),
+        ("Export title", " | ".join(stats["title"]) or "(none)"),
         ("Generated", datetime.now().strftime("%d-%b-%Y %H:%M")),
         ("Clock-ins file", prep.clockins_name),
         ("Details file", prep.details_name),
@@ -216,8 +274,8 @@ def _run_info(prep: Prepared, settings: Settings, result: Result, statuses: tupl
         ("Rows in the export", stats["rows_read"]),
         ("Blank or footer rows dropped", stats["non_punch_rows"]),
         ("Duplicate punches dropped", stats["duplicates_dropped"]),
-        ("Punches outside the month, left out", stats["outside_month"]),
-        ("Punches in the month, all employees", len(prep.punches)),
+        ("Punches outside the period, left out", stats["outside_period"]),
+        ("Punches in the period, all employees", len(prep.punches)),
         ("Employees in the export", int(prep.punches["emp_no"].nunique())),
         ("Client-deployed employees in Details", info["employees"]),
         ("Their punches (the Punches sheet)", len(result.punches)),

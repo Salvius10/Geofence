@@ -18,3 +18,8 @@ master/archive/
 # Excel lock files and half-written files
 ~$*.xlsx
 ~writing_*.xlsx
+
+# The packaged app: build environment and output (packaging/build.py)
+.build-venv/
+dist/
+build/

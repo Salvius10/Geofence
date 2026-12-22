@@ -1,0 +1,55 @@
+CLIENT-OFFICE ATTENDANCE (Windows 10 and 11)
+
+The app runs on this computer only. It needs no internet, and nothing you open in it leaves this computer.
+
+
+START THE APP
+
+1. Right-click the zip file and choose "Extract All...". Do not start the app from inside the zip.
+   Extract it to your Desktop, Downloads or Documents: Windows cannot open the app's files from
+   a folder deep inside other folders. (If that happens, the app says so when it starts.)
+
+2. Open the extracted "Client-office attendance" folder and double-click
+   "Client-office attendance" (the one with the round icon).
+
+3. The first time only, Windows may say "Windows protected your PC".
+   Click "More info", then "Run anyway". (The app is not signed with a paid certificate.)
+
+4. The app opens in your browser, and a small window says it is running.
+   Keep that window open while you work. Close it, or click Stop, to stop the app.
+
+Tip: right-click "Client-office attendance.exe" and choose "Show more options" >
+"Send to" > "Desktop (create shortcut)". Keep the .exe in its folder: it needs the
+"_internal" folder next to it.
+
+
+USE IT
+
+Choose the remote clock-ins export and the Details file, then click "Show attendance".
+The files can go in exactly as the HRMS gives them, for a week or for a month.
+
+
+OFFICE TABLES
+
+The client offices are kept in your own folder for the app, so they stay when you
+install a newer version. Add, confirm or change offices on the Offices page of the app.
+
+To use a colleague's offices: ask them for their three office tables
+(client_sites.xlsx, ganit_sites.xlsx and project_aliases.xlsx, from "Open the folder"
+in their app's window), click "Import office tables..." in your app's window, and
+choose them. The tables they replace are kept in the archive folder.
+
+"Open the folder" shows where they are kept:
+    %APPDATA%\Client-office attendance\master
+
+
+A NEWER VERSION
+
+Extract the new zip and start it. It replaces the old version if that is still
+running, and keeps your office tables. You can then delete the old folder.
+
+
+IF SOMETHING GOES WRONG
+
+The app writes what it does to app.log in %APPDATA%\Client-office attendance.
+Send that file along when you ask for help.

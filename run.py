@@ -1,4 +1,4 @@
-"""Command line: label one month of remote clock-ins and write the Excel report.
+"""Command line: label the period of remote clock-ins an export covers (a week, a month, ...) and write the Excel report.
 
     python run.py --clockins "Remote clock-ins Nov.xlsx" --details "Details.xlsx" --month 2026-11
 """
@@ -31,7 +31,8 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Label remote clock-ins by client office, fully offline.")
     p.add_argument("--clockins", required=True, help="HRMS remote clock-ins export (.xlsx)")
     p.add_argument("--details", required=True, help="Details.xlsx: the client-deployed employees")
-    p.add_argument("--month", help="YYYY-MM. Default: the month with the most punches in the export")
+    p.add_argument("--month", help="YYYY-MM. Default: the whole export when it covers a month or less "
+                                   "(a week works too), else the month with the most punches")
     p.add_argument("--out", help="folder for the report. Default: the folder of the clock-ins file")
     p.add_argument("--preview", action="store_true",
                    help="also use offices still marked 'candidate' (not for sharing as attendance)")
@@ -79,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     employees = result.punches["emp_no"].nunique()
-    print(f"Month {result.month}: {len(prep.punches):,} punches in the export, {len(result.punches):,} from "
+    print(f"{result.label}: {len(prep.punches):,} punches in the export, {len(result.punches):,} from "
           f"{employees} of the {len(prep.employees)} client-deployed employees in Details.")
     counted = result.clockins[["inside", "outside"]].sum()
     print(f"Clock-ins:    {int(counted['inside']):,} at the client office | {int(counted['outside']):,} outside it")
